@@ -79,9 +79,13 @@ export function IctHistoryBacktestPanel({
     };
   }, [recordedSignals]);
 
+  const lastClosed1mEpoch =
+    candles1m.length >= 2 ? candles1m[candles1m.length - 2].epoch : 0;
+  const closed1mCount = Math.max(0, candles1m.length - 1);
+
   // Historical Backtest (strictly zero look-ahead, closed candles only)
   const backtest = useMemo(() => {
-    if (backtestRanCount === 0 && candles1m.length < 75) return null;
+    if (backtestRanCount === 0 && closed1mCount < 75) return null;
     return runIctHistoricalBacktest({
       candles1m: candles1m.slice(0, -1),
       candles5m: candles5m.slice(0, -1),
@@ -89,7 +93,8 @@ export function IctHistoryBacktestPanel({
       ictConfig,
       turboConfig,
     });
-  }, [backtestRanCount, candles1m, candles5m, candles15m, ictConfig, turboConfig]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [backtestRanCount, closed1mCount, lastClosed1mEpoch, ictConfig, turboConfig]);
 
   const visibleSignals = recordedSignals.filter((s) => {
     if (filterDecision === 'ENTRIES') return s.decision !== 'WAIT / NO TRADE';

@@ -261,20 +261,6 @@ export default function App() {
 
     const sigKey = `${ictSignal.signalCandleEpoch}-${ictSignal.decision}-${ictSignal.setupDirection}-${ictSignal.missingConditionReason}`;
     if (lastRecordedSigKeyRef.current === sigKey) return;
-
-    // For WAIT, only record when a new candle closes with a changed reason or first candle
-    const prevTop = recordedSignals[0];
-    if (
-      ictSignal.decision === 'WAIT / NO TRADE' &&
-      prevTop &&
-      prevTop.decision === 'WAIT / NO TRADE' &&
-      prevTop.missingConditionReason === ictSignal.missingConditionReason &&
-      ictSignal.signalCandleEpoch - prevTop.candleEpoch < 300
-    ) {
-      lastRecordedSigKeyRef.current = sigKey;
-      return;
-    }
-
     lastRecordedSigKeyRef.current = sigKey;
 
     const record: IctRecordedSignal = {
@@ -303,8 +289,20 @@ export default function App() {
       paperNotes: '',
     };
 
-    setRecordedSignals((prev) => [record, ...prev].slice(0, 150));
-  }, [ictSignal, feedState.candles1m, indicators.volatilityRegime, recordedSignals]);
+    setRecordedSignals((prev) => {
+      const prevTop = prev[0];
+      if (
+        record.decision === 'WAIT / NO TRADE' &&
+        prevTop &&
+        prevTop.decision === 'WAIT / NO TRADE' &&
+        prevTop.missingConditionReason === record.missingConditionReason &&
+        record.candleEpoch - prevTop.candleEpoch < 300
+      ) {
+        return prev;
+      }
+      return [record, ...prev].slice(0, 150);
+    });
+  }, [ictSignal, feedState.candles1m, indicators.volatilityRegime]);
 
   const handleUpdatePaperOutcome = (
     id: string,
