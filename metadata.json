@@ -1,0 +1,6 @@
+{
+  "name": "V100(1s) Turbo Terminal",
+  "description": "Live Volatility 100 (1s) market intelligence terminal for Deriv Turbo Up and Down analysis, candlestick charting, risk management, and trade journaling.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
