@@ -14,6 +14,9 @@ export type HtfAlignmentStatus =
   | 'CONFLICTING'
   | 'NEUTRAL';
 
+export type PatternConfirmationState = 'CONFIRMED' | 'DEVELOPING';
+export type ZoneLifecycleState = 'ACTIVE' | 'PARTIALLY_MITIGATED' | 'MITIGATED' | 'INVALIDATED';
+
 export interface IctConfig {
   confirmationMode: IctConfirmationMode;
   requireLiquiditySweep: boolean;
@@ -24,6 +27,8 @@ export interface IctConfig {
   requireHtfAlignment: boolean;
   requirePremiumDiscountFilter: boolean;
   useOteConfluence: boolean;
+  requireOteZoneForMtf: boolean;
+  minRiskRewardRatio: number;
   equalLevelToleranceAtr: number;
   sweepMinExceedAtr: number;
   displacementAtrMultiplier: number;
@@ -39,6 +44,8 @@ export interface IctSwing {
   type: 'HIGH' | 'LOW';
   label: 'HH' | 'LH' | 'HL' | 'LL' | 'SWING';
   swept: boolean;
+  timeframe?: ChartInterval;
+  confirmationState?: PatternConfirmationState;
 }
 
 export interface IctEqualLevel {
@@ -47,30 +54,37 @@ export interface IctEqualLevel {
   epochs: number[];
   touches: number;
   swept: boolean;
+  timeframe?: ChartInterval;
   explanation: string;
 }
 
 export interface IctLiquiditySweep {
   id: string;
-  direction: 'BULLISH' | 'BEARISH'; // BULLISH = SSL swept (reclaimed up), BEARISH = BSL swept (reclaimed down)
+  direction: 'BULLISH' | 'BEARISH';
   sweepType: 'SSL_SWEEP' | 'BSL_SWEEP';
   levelSwept: number;
   extremePrice: number;
   closePrice: number;
   epoch: number;
   barIndex: number;
+  timeframe?: ChartInterval;
+  confirmed?: PatternConfirmationState;
+  invalidationCondition?: string;
   sourceLabel: string;
   explanation: string;
 }
 
 export interface IctStructureShift {
   id: string;
-  kind: 'MSS' | 'CHOCH';
+  kind: 'BOS' | 'MSS' | 'CHOCH';
   direction: 'BULLISH' | 'BEARISH';
   brokenLevel: number;
   epoch: number;
   barIndex: number;
   closePrice: number;
+  timeframe?: ChartInterval;
+  confirmed?: PatternConfirmationState;
+  invalidationCondition?: string;
   explanation: string;
 }
 
@@ -85,6 +99,8 @@ export interface IctDisplacement {
   low: number;
   bodySize: number;
   atrMultiple: number;
+  timeframe?: ChartInterval;
+  confirmed?: PatternConfirmationState;
   explanation: string;
 }
 
@@ -100,6 +116,41 @@ export interface IctFairValueGap {
   createdBarIndex: number;
   status: FvgMitigationStatus;
   mitigatedPercent: number;
+  timeframe?: ChartInterval;
+  confirmed?: PatternConfirmationState;
+  invalidationCondition?: string;
+  explanation: string;
+}
+
+export interface IctInverseFvg {
+  id: string;
+  timeframe: ChartInterval;
+  originalDirection: 'BULLISH' | 'BEARISH';
+  direction: 'BULLISH' | 'BEARISH'; // Resulting inverted polarity
+  low: number;
+  high: number;
+  midpoint: number;
+  createdEpoch: number;
+  invertedEpoch: number;
+  status: ZoneLifecycleState;
+  confirmed: PatternConfirmationState;
+  invalidationCondition: string;
+  explanation: string;
+}
+
+export interface IctOrderBlock {
+  id: string;
+  timeframe: ChartInterval;
+  kind: 'ORDER_BLOCK' | 'BREAKER_BLOCK' | 'MITIGATION_BLOCK';
+  direction: 'BULLISH' | 'BEARISH';
+  low: number;
+  high: number;
+  midpoint: number;
+  createdEpoch: number;
+  createdBarIndex: number;
+  confirmed: PatternConfirmationState;
+  status: ZoneLifecycleState;
+  invalidationCondition: string;
   explanation: string;
 }
 
@@ -123,6 +174,14 @@ export interface IctReferenceLevels {
   prev5mLow: number | null;
   prev15mHigh: number | null;
   prev15mLow: number | null;
+  prev1hHigh?: number | null;
+  prev1hLow?: number | null;
+  prev4hHigh?: number | null;
+  prev4hLow?: number | null;
+  pdh?: number | null;
+  pdl?: number | null;
+  pwh?: number | null;
+  pwl?: number | null;
   utcSessionHigh: number | null;
   utcSessionLow: number | null;
   utcSessionLabel: string;
@@ -136,7 +195,7 @@ export interface IctChartMarker {
   shape: 'arrowUp' | 'arrowDown' | 'circle' | 'square';
   color: string;
   text: string;
-  category: 'SWING' | 'SWEEP' | 'MSS' | 'DISPLACEMENT' | 'FVG';
+  category: 'SWING' | 'SWEEP' | 'MSS' | 'DISPLACEMENT' | 'FVG' | 'OB';
   explanation: string;
 }
 
@@ -226,6 +285,159 @@ export interface IctSignalEvaluation {
   oteConfluenceActive: boolean;
   feedHealthy: boolean;
   activeFilterOverrides: string[];
+}
+
+export interface FibonacciLevel {
+  ratio: 0 | 0.5 | 0.62 | 0.705 | 0.79 | 1;
+  label: '0%' | '50%' | '62%' | '70.5%' | '79%' | '100%';
+  price: number;
+}
+
+export interface FibonacciOteSetup {
+  id: string;
+  timeframe: ChartInterval;
+  direction: 'BULLISH' | 'BEARISH';
+  swingStartEpoch: number;
+  swingEndEpoch: number;
+  swingStartPrice: number;
+  swingEndPrice: number;
+  impulseAtrMultiple: number;
+  oteLow: number;
+  oteHigh: number;
+  oteMidpoint705: number;
+  equilibrium50: number;
+  levels: FibonacciLevel[];
+  priceInOte: boolean;
+  priceInDiscountOrPremium: boolean;
+  frozen: boolean;
+  frozenReason: string;
+  explanation: string;
+}
+
+export interface TimeframePatternSnapshot {
+  timeframe: ChartInterval;
+  totalCandles: number;
+  closedCount: number;
+  bias: HtfBias;
+  trendStructure: string;
+  atr14: number;
+  dealingRange: IctDealingRange | null;
+  swings: IctSwing[];
+  equalLevels: IctEqualLevel[];
+  bslLevels: number[];
+  sslLevels: number[];
+  sweeps: IctLiquiditySweep[];
+  structureShifts: IctStructureShift[];
+  displacements: IctDisplacement[];
+  fvgs: IctFairValueGap[];
+  inverseFvgs: IctInverseFvg[];
+  orderBlocks: IctOrderBlock[];
+  breakerBlocks: IctOrderBlock[];
+  mitigationBlocks: IctOrderBlock[];
+  fibOte: FibonacciOteSetup | null;
+  chartMarkers: IctChartMarker[];
+}
+
+export interface MtfTimeframeRow {
+  timeframe: ChartInterval;
+  label: string;
+  candleCount: number;
+  closedCount: number;
+  bias: HtfBias;
+  trendStructure: string;
+  dealingZone: 'PREMIUM' | 'DISCOUNT' | 'EQUILIBRIUM' | 'UNAVAILABLE';
+  nearestBsl: number | null;
+  nearestSsl: number | null;
+  activeFvgCount: number;
+  activeObCount: number;
+  activeIfvgCount: number;
+  supportsPrimaryIdea: 'SUPPORTS' | 'NEUTRAL' | 'CONFLICTS';
+  supportConflictNote: string;
+}
+
+export interface MtfIctSnapshot {
+  analyzedAtMs: number;
+  byTimeframe: Record<ChartInterval, TimeframePatternSnapshot>;
+  matrix: MtfTimeframeRow[];
+  htfBias: HtfBias;
+  htfBiasSummary: string;
+  ltfEntryBias: HtfBias;
+  alignmentSummary: string;
+  referenceLevels: IctReferenceLevels;
+  primaryFibOte: FibonacciOteSetup | null;
+  allActiveFvgs: IctFairValueGap[];
+  allInverseFvgs: IctInverseFvg[];
+  allOrderBlocks: IctOrderBlock[];
+  allSweeps: IctLiquiditySweep[];
+  allStructureShifts: IctStructureShift[];
+}
+
+export interface MtfChecklistItem {
+  id: string;
+  label: string;
+  mandatory: boolean;
+  met: boolean;
+  detail: string;
+}
+
+export interface MtfSignalEvaluation {
+  id: string;
+  decision: IctDecision;
+  direction: 'UP' | 'DOWN' | 'NEUTRAL';
+  htfBias: HtfBias;
+  setupLabel: string;
+  entryZone: { low: number; high: number; midpoint: number; label: string } | null;
+  stopLoss: number | null;
+  target1: number | null;
+  target2: number | null;
+  riskRewardRatio: number | null;
+  confluenceScore: number;
+  timeframeAlignment: string;
+  setupExplanation: string;
+  invalidationConditions: string[];
+  expirationCondition: string;
+  checklist: MtfChecklistItem[];
+  activeFibOte: FibonacciOteSetup | null;
+  generatedAtMs: number;
+}
+
+export type AlertTriggerType =
+  | 'APPROACHING_LIQUIDITY'
+  | 'LIQUIDITY_SWEEP'
+  | 'MSS_CHOCH'
+  | 'DISPLACEMENT'
+  | 'FVG_DETECTED'
+  | 'ENTERING_OTE'
+  | 'BULLISH_SETUP_READY'
+  | 'BEARISH_SETUP_READY'
+  | 'ENTRY_CONFIRMATION'
+  | 'SETUP_INVALIDATED'
+  | 'TARGET_REACHED';
+
+export interface AlertConfig {
+  enabled: boolean;
+  browserNotificationsEnabled: boolean;
+  serviceWorkerRelayEnabled: boolean;
+  soundEnabled: boolean;
+  vibrationEnabled: boolean;
+  cooldownSeconds: number;
+  approachingLiquidityAtr: number;
+  triggers: Record<AlertTriggerType, boolean>;
+}
+
+export interface AlertEventRecord {
+  id: string;
+  dedupKey: string;
+  triggerType: AlertTriggerType;
+  title: string;
+  message: string;
+  bias: HtfBias;
+  direction: 'UP' | 'DOWN' | 'NEUTRAL';
+  confluenceScore: number;
+  timeframe: ChartInterval;
+  price: number;
+  createdAtMs: number;
+  acknowledged: boolean;
 }
 
 export type PaperTradeOutcome = 'PENDING' | 'WIN' | 'LOSS' | 'BREAKEVEN' | 'SKIPPED';

@@ -1,18 +1,46 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { BellRing, WifiOff, X } from 'lucide-react';
+import { AlertsView } from './components/AlertsView';
 import { DashboardView } from './components/DashboardView';
-import { GrowthTrackerView } from './components/GrowthTrackerView';
+import {
+  FibonacciOteView,
+  FvgView,
+  IctStructureView,
+  LiquidityView,
+  TradingSignalsView,
+} from './components/IctSectionsViews';
 import { LiveChartView } from './components/LiveChartView';
-import { MarketAnalysisView } from './components/MarketAnalysisView';
-import { DesktopSidebar, MobileBottomNav } from './components/Navigation';
+import { MtfAnalysisView } from './components/MtfAnalysisView';
+import { HAMBURGER_NAV_ITEMS, HamburgerDrawer } from './components/Navigation';
+import { PerformanceAnalyticsView } from './components/PerformanceAnalyticsView';
+import { PwaInstallView } from './components/PwaInstallView';
+import { SettingsView } from './components/SettingsView';
 import { TerminalHeader } from './components/TerminalHeader';
 import { TradeJournalView } from './components/TradeJournalView';
 import { TurboSetupView } from './components/TurboSetupView';
 import { analyzeIctMarket, evaluateIctEntryDecision } from './engine/ictEngine';
 import { computeIndicatorSnapshot } from './engine/indicators';
+import { analyzeMultiTimeframeIct, evaluateMtfTradeDecision } from './engine/mtfEngine';
 import { analyzePriceAction } from './engine/priceAction';
 import { computeBarrierEvaluation, evaluateTurboSignal } from './engine/signalEngine';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
+import {
+  AlertDeduplicator,
+  dispatchSystemNotification,
+  evaluateAlertTriggers,
+  formatIctAlertMessage,
+  playAlertChime,
+  triggerDeviceVibration,
+} from './services/alertManager';
 import { DerivMarketFeed, type DerivFeedState } from './services/derivFeed';
-import type { IctConfig, IctRecordedSignal, PaperTradeOutcome } from './types/ict';
+import type {
+  AlertConfig,
+  AlertEventRecord,
+  FibonacciOteSetup,
+  IctConfig,
+  IctRecordedSignal,
+  PaperTradeOutcome,
+} from './types/ict';
 import type {
   ChartInterval,
   NavTab,
@@ -23,11 +51,15 @@ import type {
 } from './types/trading';
 import {
   computePerformanceStats,
+  loadAlertConfig,
+  loadAlertHistory,
   loadIctConfig,
   loadIctHistory,
   loadRiskConfig,
   loadTradeJournal,
   loadTurboConfig,
+  saveAlertConfig,
+  saveAlertHistory,
   saveIctConfig,
   saveIctHistory,
   saveRiskConfig,
@@ -45,7 +77,9 @@ function formatCountdown(ms: number): string {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [chartInterval, setChartInterval] = useState<ChartInterval>('1m');
+  const isOnline = useOnlineStatus();
 
   const [turboConfig, setTurboConfig] = useState<TurboConfig>(() => loadTurboConfig());
   const [riskConfig, setRiskConfig] = useState<RiskConfig>(() => loadRiskConfig());
@@ -56,9 +90,18 @@ export default function App() {
   const [recordedSignals, setRecordedSignals] = useState<IctRecordedSignal[]>(() =>
     loadIctHistory(),
   );
+  const [alertConfig, setAlertConfig] = useState<AlertConfig>(() => loadAlertConfig());
+  const [alertHistory, setAlertHistory] = useState<AlertEventRecord[]>(() =>
+    loadAlertHistory(),
+  );
+  const [activeToast, setActiveToast] = useState<AlertEventRecord | null>(null);
+  const [frozenOteAnchor, setFrozenOteAnchor] = useState<FibonacciOteSetup | null>(null);
 
   const feedRef = useRef<DerivMarketFeed | null>(null);
   const lastRecordedSigKeyRef = useRef<string>('');
+  const alertDeduplicatorRef = useRef<AlertDeduplicator>(new AlertDeduplicator());
+  const prevMtfDecisionRef = useRef<string | null>(null);
+
   const [feedState, setFeedState] = useState<DerivFeedState>({
     status: 'CONNECTING',
     isStale: false,
@@ -67,6 +110,16 @@ export default function App() {
     candles1m: [],
     candles5m: [],
     candles15m: [],
+    candlesByInterval: {
+      '1m': [],
+      '5m': [],
+      '15m': [],
+      '30m': [],
+      '1h': [],
+      '4h': [],
+      '1d': [],
+      '1w': [],
+    },
     latestTick: null,
     previousTickQuote: null,
     lastTickReceivedAt: null,
@@ -97,13 +150,27 @@ export default function App() {
     };
   }, []);
 
+  // Listen for Service Worker notification click messages
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      if (event.data && event.data.type === 'OPEN_ALERTS_VIEW') {
+        setActiveTab('alerts');
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', onSwMessage);
+    };
+  }, []);
+
   // 1s clock for cooldown countdown
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
 
-  // Persist user settings, journal, ICT config & ICT history
+  // Persist user settings, journal, ICT config/history, Alert config/history
   useEffect(() => {
     saveTurboConfig(turboConfig);
   }, [turboConfig]);
@@ -123,6 +190,21 @@ export default function App() {
   useEffect(() => {
     saveIctHistory(recordedSignals);
   }, [recordedSignals]);
+
+  useEffect(() => {
+    saveAlertConfig(alertConfig);
+  }, [alertConfig]);
+
+  useEffect(() => {
+    saveAlertHistory(alertHistory);
+  }, [alertHistory]);
+
+  // Auto-dismiss toast after 7 seconds
+  useEffect(() => {
+    if (!activeToast) return;
+    const t = window.setTimeout(() => setActiveToast(null), 7000);
+    return () => window.clearTimeout(t);
+  }, [activeToast]);
 
   // Performance statistics computed strictly from recorded journal entries
   const stats = useMemo(
@@ -201,7 +283,7 @@ export default function App() {
     ],
   );
 
-  // ICT Multi-Timeframe Analysis & Entry Decision Engine
+  // Preserved 1m ICT Analysis & Turbo Entry Decision Engine
   const ict = useMemo(
     () =>
       analyzeIctMarket({
@@ -253,6 +335,100 @@ export default function App() {
       priceAction.adverseExcursion.downDurationMax,
     ],
   );
+
+  // Expanded 9-Timeframe ICT + Fibonacci OTE Engine
+  const mtf = useMemo(
+    () =>
+      analyzeMultiTimeframeIct({
+        candlesByInterval: feedState.candlesByInterval,
+        livePrice,
+        config: ictConfig,
+        hasFormingTail: true,
+      }),
+    [feedState.candlesByInterval, livePrice, ictConfig],
+  );
+
+  const mtfSignal = useMemo(
+    () =>
+      evaluateMtfTradeDecision({
+        connectionStatus: feedState.status,
+        isStale: feedState.isStale,
+        mtf,
+        livePrice,
+        config: ictConfig,
+        isCooldownActive,
+        frozenOteAnchor,
+      }),
+    [
+      feedState.status,
+      feedState.isStale,
+      mtf,
+      livePrice,
+      ictConfig,
+      isCooldownActive,
+      frozenOteAnchor,
+    ],
+  );
+
+  // Freeze Fib OTE anchor during an active setup / OTE retracement, unfreeze on invalidation or HTF flip
+  useEffect(() => {
+    if (frozenOteAnchor) {
+      const htfFlipped =
+        mtf.htfBias !== 'NEUTRAL' && mtf.htfBias !== frozenOteAnchor.direction;
+      const breachedInvalidation =
+        livePrice !== null &&
+        ((frozenOteAnchor.direction === 'BULLISH' &&
+          livePrice < frozenOteAnchor.swingStartPrice) ||
+          (frozenOteAnchor.direction === 'BEARISH' &&
+            livePrice > frozenOteAnchor.swingStartPrice));
+      if (htfFlipped || breachedInvalidation) {
+        setFrozenOteAnchor(null);
+      }
+      return;
+    }
+
+    if (
+      mtfSignal.activeFibOte &&
+      (mtfSignal.decision !== 'WAIT / NO TRADE' || mtfSignal.activeFibOte.priceInOte)
+    ) {
+      setFrozenOteAnchor({
+        ...mtfSignal.activeFibOte,
+        frozen: true,
+        frozenReason: 'Anchor frozen for active MTF setup until invalidated or reset.',
+      });
+    }
+  }, [frozenOteAnchor, livePrice, mtf.htfBias, mtfSignal.activeFibOte, mtfSignal.decision]);
+
+  // Evaluate deduplicated alerts on live updates
+  useEffect(() => {
+    if (feedState.status !== 'LIVE' || feedState.isStale || livePrice === null) {
+      prevMtfDecisionRef.current = mtfSignal.decision;
+      return;
+    }
+
+    const triggered = evaluateAlertTriggers({
+      config: alertConfig,
+      deduplicator: alertDeduplicatorRef.current,
+      mtf,
+      mtfSignal,
+      prevDecision: prevMtfDecisionRef.current,
+      livePrice,
+    });
+    prevMtfDecisionRef.current = mtfSignal.decision;
+
+    if (triggered.length > 0) {
+      setAlertHistory((prev) => [...triggered, ...prev].slice(0, 150));
+      setActiveToast(triggered[0]);
+
+      if (alertConfig.soundEnabled) playAlertChime();
+      if (alertConfig.vibrationEnabled) triggerDeviceVibration();
+      if (alertConfig.browserNotificationsEnabled) {
+        triggered.slice(0, 2).forEach((ev) => {
+          void dispatchSystemNotification(ev, alertConfig.serviceWorkerRelayEnabled);
+        });
+      }
+    }
+  }, [feedState.status, feedState.isStale, livePrice, mtf, mtfSignal, alertConfig]);
 
   // Record every meaningful ICT signal state (including WAIT transitions) with candle context
   useEffect(() => {
@@ -360,125 +536,265 @@ export default function App() {
     }
   };
 
+  const handleEmitTestAlert = () => {
+    const now = Date.now();
+    const price = livePrice ?? 1800.0;
+    const testRecord: AlertEventRecord = {
+      id: `test-${now}`,
+      dedupKey: `test-${now}`,
+      triggerType: 'ENTRY_CONFIRMATION',
+      title: 'VOLATILITY 100 (1s) — TEST ALERT',
+      message: formatIctAlertMessage({
+        bias: mtf.htfBias,
+        direction: mtfSignal.decision,
+        confluenceScore: mtfSignal.confluenceScore,
+        entryZoneText: mtfSignal.entryZone
+          ? `${mtfSignal.entryZone.low.toFixed(2)}–${mtfSignal.entryZone.high.toFixed(2)}`
+          : price.toFixed(2),
+        stopText: mtfSignal.stopLoss !== null ? mtfSignal.stopLoss.toFixed(2) : 'N/A',
+        targetText: mtfSignal.target1 !== null ? mtfSignal.target1.toFixed(2) : 'N/A',
+        rrText: mtfSignal.riskRewardRatio !== null ? `1:${mtfSignal.riskRewardRatio}` : 'N/A',
+        alignmentText: mtfSignal.timeframeAlignment,
+      }),
+      bias: mtf.htfBias,
+      direction: mtfSignal.direction,
+      confluenceScore: mtfSignal.confluenceScore,
+      timeframe: '1m',
+      price,
+      createdAtMs: now,
+      acknowledged: false,
+    };
+    setAlertHistory((prev) => [testRecord, ...prev].slice(0, 150));
+    setActiveToast(testRecord);
+    if (alertConfig.browserNotificationsEnabled) {
+      void dispatchSystemNotification(testRecord, alertConfig.serviceWorkerRelayEnabled);
+    }
+  };
+
+  const unreadAlertsCount = alertHistory.filter((a) => !a.acknowledged).length;
+  const activeTabTitle =
+    HAMBURGER_NAV_ITEMS.find((item) => item.id === activeTab)?.label ?? 'Dashboard';
+
   return (
     <div className="min-h-dvh flex flex-col bg-[#060B14] text-slate-100">
       <TerminalHeader
         status={feedState.status}
         isStale={feedState.isStale}
+        isOnline={isOnline}
         instrument={feedState.instrument}
         latestTick={feedState.latestTick}
         previousTickQuote={feedState.previousTickQuote}
+        unreadAlertsCount={unreadAlertsCount}
+        activeTabTitle={activeTabTitle}
+        onOpenMenu={() => setDrawerOpen(true)}
+        onNavigate={setActiveTab}
         onReconnect={() => feedRef.current?.manualReconnect()}
       />
 
-      <div className="flex-1 flex min-h-0">
-        <DesktopSidebar activeTab={activeTab} onSelect={setActiveTab} />
+      <HamburgerDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        activeTab={activeTab}
+        onSelect={setActiveTab}
+        unreadAlertsCount={unreadAlertsCount}
+      />
 
-        <main className="flex-1 min-w-0 p-3 sm:p-5 pb-20 md:pb-6 max-w-7xl mx-auto w-full">
-          {activeTab === 'dashboard' && (
-            <DashboardView
-              status={feedState.status}
-              isStale={feedState.isStale}
-              errorMessage={feedState.errorMessage}
-              instrument={feedState.instrument}
-              latestTick={feedState.latestTick}
-              previousTickQuote={feedState.previousTickQuote}
-              candles1m={feedState.candles1m}
-              candles5m={feedState.candles5m}
-              candles15m={feedState.candles15m}
-              chartInterval={chartInterval}
-              onChartIntervalChange={setChartInterval}
-              indicators={indicators}
-              priceAction={priceAction}
-              signal={signal}
-              ict={ict}
-              ictSignal={ictSignal}
-              turboConfig={turboConfig}
-              isCooldownActive={isCooldownActive}
-              cooldownReason={riskConfig.cooldownReason}
-              onOpenTurboSetup={() => setActiveTab('turbo')}
-              onLogTradeFromSignal={() => setActiveTab('journal')}
-              onOpenAnalysis={() => setActiveTab('analysis')}
-            />
-          )}
+      {/* Offline Persistent Bar */}
+      {!isOnline && (
+        <div className="bg-amber-500/15 border-b border-amber-500/35 px-4 py-2 text-xs text-amber-200 flex items-center justify-center gap-2">
+          <WifiOff className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          <span>
+            Offline mode — cached PWA terminal remains functional. Live Deriv feed will automatically reconnect when internet connectivity returns.
+          </span>
+        </div>
+      )}
 
-          {activeTab === 'chart' && (
-            <LiveChartView
-              candles1m={feedState.candles1m}
-              candles5m={feedState.candles5m}
-              candles15m={feedState.candles15m}
-              chartInterval={chartInterval}
-              onChartIntervalChange={setChartInterval}
-              priceAction={priceAction}
-              signal={signal}
-              ict={ict}
-              ictSignal={ictSignal}
-              turboConfig={turboConfig}
-              recentTicks={recentTicks}
-            />
-          )}
+      {/* In-App Dismissible Alert Toast */}
+      {activeToast && (
+        <div className="fixed bottom-4 right-4 z-40 max-w-sm w-[calc(100%-2rem)] rounded-xl border border-sky-500/50 bg-[#0C1322] shadow-2xl p-3.5 text-xs space-y-1.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-mono font-bold text-sky-300">
+              <BellRing className="w-4 h-4 shrink-0" />
+              <span>{activeToast.title}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveToast(null)}
+              aria-label="Dismiss alert notification"
+              className="text-slate-400 hover:text-slate-100 p-0.5"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <pre className="font-mono text-[11px] text-slate-300 whitespace-pre-wrap leading-snug">
+            {activeToast.message}
+          </pre>
+        </div>
+      )}
 
-          {activeTab === 'analysis' && (
-            <MarketAnalysisView
-              livePrice={livePrice}
-              indicators={indicators}
-              priceAction={priceAction}
-              signal={signal}
-              ict={ict}
-              ictSignal={ictSignal}
-              ictConfig={ictConfig}
-              onIctConfigChange={setIctConfig}
-              recordedSignals={recordedSignals}
-              onUpdatePaperOutcome={handleUpdatePaperOutcome}
-              onClearIctHistory={() => setRecordedSignals([])}
-              candles1m={feedState.candles1m}
-              candles5m={feedState.candles5m}
-              candles15m={feedState.candles15m}
-              turboConfig={turboConfig}
-            />
-          )}
+      <main className="flex-1 min-w-0 p-3 sm:p-5 pb-8 max-w-7xl mx-auto w-full">
+        {activeTab === 'dashboard' && (
+          <DashboardView
+            status={feedState.status}
+            isStale={feedState.isStale}
+            isOnline={isOnline}
+            errorMessage={feedState.errorMessage}
+            instrument={feedState.instrument}
+            latestTick={feedState.latestTick}
+            previousTickQuote={feedState.previousTickQuote}
+            candlesByInterval={feedState.candlesByInterval}
+            chartInterval={chartInterval}
+            onChartIntervalChange={setChartInterval}
+            indicators={indicators}
+            priceAction={priceAction}
+            signal={signal}
+            ict={ict}
+            ictSignal={ictSignal}
+            mtf={mtf}
+            mtfSignal={mtfSignal}
+            turboConfig={turboConfig}
+            isCooldownActive={isCooldownActive}
+            cooldownReason={riskConfig.cooldownReason}
+            onNavigate={setActiveTab}
+          />
+        )}
 
-          {activeTab === 'turbo' && (
-            <TurboSetupView
-              instrument={feedState.instrument}
-              livePrice={livePrice}
-              turboConfig={turboConfig}
-              onTurboConfigChange={setTurboConfig}
-              barrierEval={barrierEval}
-              indicators={indicators}
-              priceAction={priceAction}
-              riskConfig={riskConfig}
-              onRiskConfigChange={setRiskConfig}
-              stats={stats}
-              isCooldownActive={isCooldownActive}
-              cooldownRemainingText={cooldownRemainingText}
-            />
-          )}
+        {activeTab === 'chart' && (
+          <LiveChartView
+            candles1m={feedState.candles1m}
+            candles5m={feedState.candles5m}
+            candles15m={feedState.candles15m}
+            candlesByInterval={feedState.candlesByInterval}
+            chartInterval={chartInterval}
+            onChartIntervalChange={setChartInterval}
+            priceAction={priceAction}
+            signal={signal}
+            ict={ict}
+            ictSignal={ictSignal}
+            mtf={mtf}
+            mtfSignal={mtfSignal}
+            turboConfig={turboConfig}
+            recentTicks={recentTicks}
+          />
+        )}
 
-          {activeTab === 'journal' && (
-            <TradeJournalView
-              entries={journalEntries}
-              onAddEntry={handleAddJournalEntry}
-              onDeleteEntry={handleDeleteJournalEntry}
-              stats={stats}
-              livePrice={livePrice}
-              turboConfig={turboConfig}
-              signal={signal}
-              isCooldownActive={isCooldownActive}
-            />
-          )}
+        {activeTab === 'mtf' && (
+          <MtfAnalysisView
+            mtf={mtf}
+            onSelectChartInterval={(tf) => {
+              setChartInterval(tf);
+              setActiveTab('chart');
+            }}
+          />
+        )}
 
-          {activeTab === 'growth' && (
-            <GrowthTrackerView
-              riskConfig={riskConfig}
-              stats={stats}
-              onLogTradeClick={() => setActiveTab('journal')}
-            />
-          )}
-        </main>
-      </div>
+        {activeTab === 'structure' && (
+          <IctStructureView mtf={mtf} priceAction={priceAction} />
+        )}
 
-      <MobileBottomNav activeTab={activeTab} onSelect={setActiveTab} />
+        {activeTab === 'liquidity' && (
+          <LiquidityView mtf={mtf} livePrice={livePrice} />
+        )}
+
+        {activeTab === 'fvg' && <FvgView mtf={mtf} />}
+
+        {activeTab === 'ote' && (
+          <FibonacciOteView
+            mtf={mtf}
+            mtfSignal={mtfSignal}
+            frozenOteAnchor={frozenOteAnchor}
+            onUnfreezeAnchor={() => setFrozenOteAnchor(null)}
+            livePrice={livePrice}
+          />
+        )}
+
+        {activeTab === 'signals' && (
+          <TradingSignalsView
+            ict={ict}
+            ictSignal={ictSignal}
+            mtfSignal={mtfSignal}
+            classicSignal={signal}
+            indicators={indicators}
+            onOpenSettings={() => setActiveTab('settings')}
+            onOpenRisk={() => setActiveTab('risk')}
+          />
+        )}
+
+        {activeTab === 'alerts' && (
+          <AlertsView
+            config={alertConfig}
+            onChange={setAlertConfig}
+            history={alertHistory}
+            onAcknowledgeAll={() =>
+              setAlertHistory((prev) => prev.map((a) => ({ ...a, acknowledged: true })))
+            }
+            onClearHistory={() => setAlertHistory([])}
+            onEmitTestAlert={handleEmitTestAlert}
+          />
+        )}
+
+        {activeTab === 'journal' && (
+          <TradeJournalView
+            entries={journalEntries}
+            onAddEntry={handleAddJournalEntry}
+            onDeleteEntry={handleDeleteJournalEntry}
+            stats={stats}
+            livePrice={livePrice}
+            instrument={feedState.instrument}
+            turboConfig={turboConfig}
+            signal={signal}
+            mtf={mtf}
+            mtfSignal={mtfSignal}
+            isCooldownActive={isCooldownActive}
+          />
+        )}
+
+        {activeTab === 'risk' && (
+          <TurboSetupView
+            instrument={feedState.instrument}
+            livePrice={livePrice}
+            turboConfig={turboConfig}
+            onTurboConfigChange={setTurboConfig}
+            barrierEval={barrierEval}
+            indicators={indicators}
+            priceAction={priceAction}
+            riskConfig={riskConfig}
+            onRiskConfigChange={setRiskConfig}
+            stats={stats}
+            isCooldownActive={isCooldownActive}
+            cooldownRemainingText={cooldownRemainingText}
+          />
+        )}
+
+        {activeTab === 'analytics' && (
+          <PerformanceAnalyticsView
+            riskConfig={riskConfig}
+            stats={stats}
+            recordedSignals={recordedSignals}
+            onUpdatePaperOutcome={handleUpdatePaperOutcome}
+            onClearIctHistory={() => setRecordedSignals([])}
+            candles1m={feedState.candles1m}
+            candles5m={feedState.candles5m}
+            candles15m={feedState.candles15m}
+            ictConfig={ictConfig}
+            turboConfig={turboConfig}
+            onLogTradeClick={() => setActiveTab('journal')}
+          />
+        )}
+
+        {activeTab === 'pwa' && <PwaInstallView isOnline={isOnline} />}
+
+        {activeTab === 'settings' && (
+          <SettingsView
+            ictConfig={ictConfig}
+            onIctConfigChange={setIctConfig}
+            activeFilterOverrides={ictSignal.activeFilterOverrides}
+            onOpenAlerts={() => setActiveTab('alerts')}
+            onOpenRisk={() => setActiveTab('risk')}
+            onOpenPwa={() => setActiveTab('pwa')}
+          />
+        )}
+      </main>
     </div>
   );
 }

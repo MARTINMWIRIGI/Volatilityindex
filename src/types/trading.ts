@@ -1,17 +1,26 @@
 export type ConnectionStatus = 'CONNECTING' | 'LIVE' | 'RECONNECTING' | 'DISCONNECTED';
 
-export type ChartInterval = '1m' | '5m' | '15m';
+export type ChartInterval = '1m' | '5m' | '15m' | '30m' | '1h' | '4h' | '1d' | '1w';
+export type TimeframeId = '1s' | ChartInterval;
 
 export type NavTab =
   | 'dashboard'
   | 'chart'
-  | 'analysis'
-  | 'turbo'
+  | 'mtf'
+  | 'structure'
+  | 'liquidity'
+  | 'fvg'
+  | 'ote'
+  | 'signals'
+  | 'alerts'
   | 'journal'
-  | 'growth';
+  | 'risk'
+  | 'analytics'
+  | 'pwa'
+  | 'settings';
 
 export interface OhlcCandle {
-  epoch: number; // Unix timestamp in seconds (candle start)
+  epoch: number; // Unix timestamp in seconds (candle start UTC)
   open: number;
   high: number;
   low: number;
@@ -202,6 +211,14 @@ export type TradeOutcome = 'WIN' | 'LOSS' | 'BREAKEVEN';
 export interface TradeJournalEntry {
   id: string;
   timestamp: number;
+  instrument?: string;
+  htfBias?: string;
+  ictSetup?: string;
+  entryTimeframe?: ChartInterval;
+  oteEntry?: number | null;
+  stopLoss?: number | null;
+  targetPrice?: number | null;
+  rMultiple?: number | null;
   entryPrice: number;
   direction: 'UP' | 'DOWN';
   durationMinutes: number;
@@ -224,6 +241,7 @@ export interface PerformanceStats {
   netPnl: number;
   averageWin: number;
   averageLoss: number;
+  averageRMultiple: number | null;
   maxDrawdownDollar: number;
   maxDrawdownPercent: number;
   todayTrades: number;
@@ -231,4 +249,10 @@ export interface PerformanceStats {
   consecutiveLosses: number;
   lastOutcome: TradeOutcome | null;
   equityCurve: { index: number; timestamp: number; balance: number; label: string }[];
+  byDirection: {
+    UP: { count: number; wins: number; winRate: number; pnl: number };
+    DOWN: { count: number; wins: number; winRate: number; pnl: number };
+  };
+  byTimeframe: Record<string, { count: number; wins: number; winRate: number; pnl: number }>;
+  bySetupType: Record<string, { count: number; wins: number; winRate: number; pnl: number }>;
 }

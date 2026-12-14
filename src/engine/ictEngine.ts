@@ -38,6 +38,8 @@ export const DEFAULT_ICT_CONFIG: IctConfig = {
   requireHtfAlignment: true,
   requirePremiumDiscountFilter: false,
   useOteConfluence: true,
+  requireOteZoneForMtf: false,
+  minRiskRewardRatio: 1.5,
   equalLevelToleranceAtr: 0.25,
   sweepMinExceedAtr: 0.08,
   displacementAtrMultiplier: 1.35,

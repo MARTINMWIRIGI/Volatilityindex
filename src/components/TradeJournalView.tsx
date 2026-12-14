@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Download, Plus, Trash2 } from 'lucide-react';
+import { ALL_CHART_INTERVALS } from '../engine/candleAggregator';
+import type { MtfIctSnapshot, MtfSignalEvaluation } from '../types/ict';
 import type {
+  ChartInterval,
+  InstrumentInfo,
   PerformanceStats,
   SignalEvaluation,
   TradeJournalEntry,
@@ -15,8 +19,11 @@ interface TradeJournalViewProps {
   onDeleteEntry: (id: string) => void;
   stats: PerformanceStats;
   livePrice: number | null;
+  instrument: InstrumentInfo | null;
   turboConfig: TurboConfig;
   signal: SignalEvaluation;
+  mtf: MtfIctSnapshot;
+  mtfSignal: MtfSignalEvaluation;
   isCooldownActive: boolean;
 }
 
@@ -26,12 +33,19 @@ export function TradeJournalView({
   onDeleteEntry,
   stats,
   livePrice,
+  instrument,
   turboConfig,
   signal,
+  mtf,
+  mtfSignal,
   isCooldownActive,
 }: TradeJournalViewProps) {
   const [direction, setDirection] = useState<'UP' | 'DOWN'>(
-    signal.decision === 'DOWN' ? 'DOWN' : turboConfig.direction,
+    mtfSignal.direction !== 'NEUTRAL'
+      ? mtfSignal.direction
+      : signal.decision === 'DOWN'
+        ? 'DOWN'
+        : turboConfig.direction,
   );
   const [entryPrice, setEntryPrice] = useState<string>(
     livePrice !== null ? livePrice.toFixed(2) : '',
@@ -48,7 +62,30 @@ export function TradeJournalView({
   const [outcome, setOutcome] = useState<TradeOutcome>('WIN');
   const [payout, setPayout] = useState<string>((turboConfig.stake * 1.8).toFixed(2));
   const [reason, setReason] = useState<string>(
-    signal.reasons[0] || '1m EMA alignment & structure confirmation',
+    mtfSignal.decision !== 'WAIT / NO TRADE'
+      ? mtfSignal.setupLabel
+      : signal.reasons[0] || '1m EMA alignment & ICT structure confirmation',
+  );
+  const [htfBias, setHtfBias] = useState<string>(mtf.htfBias);
+  const [ictSetup, setIctSetup] = useState<string>(mtfSignal.setupLabel || 'Manual ICT');
+  const [entryTimeframe, setEntryTimeframe] = useState<ChartInterval>(
+    mtfSignal.activeFibOte?.timeframe ?? '1m',
+  );
+  const [oteEntry, setOteEntry] = useState<string>(
+    mtfSignal.activeFibOte
+      ? mtfSignal.activeFibOte.oteMidpoint705.toFixed(2)
+      : mtfSignal.entryZone
+        ? mtfSignal.entryZone.midpoint.toFixed(2)
+        : '',
+  );
+  const [stopLoss, setStopLoss] = useState<string>(
+    mtfSignal.stopLoss !== null ? mtfSignal.stopLoss.toFixed(2) : '',
+  );
+  const [targetPrice, setTargetPrice] = useState<string>(
+    mtfSignal.target1 !== null ? mtfSignal.target1.toFixed(2) : '',
+  );
+  const [rMultipleInput, setRMultipleInput] = useState<string>(
+    mtfSignal.riskRewardRatio !== null ? String(mtfSignal.riskRewardRatio) : '',
   );
   const [screenshotRef, setScreenshotRef] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
@@ -68,15 +105,29 @@ export function TradeJournalView({
     const parsedStake = parseFloat(stake) || 0;
     if (nextOutcome === 'LOSS') {
       setPayout('0.00');
+      setRMultipleInput('-1.00');
     } else if (nextOutcome === 'BREAKEVEN') {
       setPayout(parsedStake.toFixed(2));
-    } else if (parseFloat(payout) <= parsedStake) {
-      setPayout((parsedStake * 1.8).toFixed(2));
+      setRMultipleInput('0.00');
+    } else {
+      if (parseFloat(payout) <= parsedStake) {
+        setPayout((parsedStake * 1.8).toFixed(2));
+      }
+      if (mtfSignal.riskRewardRatio !== null) {
+        setRMultipleInput(String(mtfSignal.riskRewardRatio));
+      }
     }
   };
 
   const handleFillFromLive = () => {
-    const dir = signal.decision === 'DOWN' ? 'DOWN' : signal.decision === 'UP' ? 'UP' : turboConfig.direction;
+    const dir =
+      mtfSignal.direction !== 'NEUTRAL'
+        ? mtfSignal.direction
+        : signal.decision === 'DOWN'
+          ? 'DOWN'
+          : signal.decision === 'UP'
+            ? 'UP'
+            : turboConfig.direction;
     setDirection(dir);
     if (livePrice !== null) setEntryPrice(livePrice.toFixed(2));
     setDurationMinutes(String(turboConfig.durationMinutes));
@@ -84,7 +135,26 @@ export function TradeJournalView({
     if (signal.barrierEvaluation.relevantBarrierPrice > 0) {
       setBarrier(signal.barrierEvaluation.relevantBarrierPrice.toFixed(2));
     }
-    setReason(signal.reasons[0] || reason);
+    setHtfBias(mtf.htfBias);
+    setIctSetup(mtfSignal.setupLabel || 'MTF ICT Setup');
+    setEntryTimeframe(mtfSignal.activeFibOte?.timeframe ?? '1m');
+    if (mtfSignal.activeFibOte) {
+      setOteEntry(mtfSignal.activeFibOte.oteMidpoint705.toFixed(2));
+    } else if (mtfSignal.entryZone) {
+      setOteEntry(mtfSignal.entryZone.midpoint.toFixed(2));
+    }
+    if (mtfSignal.stopLoss !== null) setStopLoss(mtfSignal.stopLoss.toFixed(2));
+    if (mtfSignal.target1 !== null) setTargetPrice(mtfSignal.target1.toFixed(2));
+    if (mtfSignal.riskRewardRatio !== null) {
+      setRMultipleInput(
+        outcome === 'LOSS'
+          ? '-1.00'
+          : outcome === 'BREAKEVEN'
+            ? '0.00'
+            : String(mtfSignal.riskRewardRatio),
+      );
+    }
+    setReason(mtfSignal.setupExplanation || signal.reasons[0] || reason);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -102,8 +172,32 @@ export function TradeJournalView({
     const safePayout = Number.isFinite(numPayout) ? Math.max(0, numPayout) : 0;
     const pnl = Number((safePayout - numStake).toFixed(2));
 
+    const numOte = parseFloat(oteEntry);
+    const numSl = parseFloat(stopLoss);
+    const numTp = parseFloat(targetPrice);
+    const numR = parseFloat(rMultipleInput);
+
+    let computedR: number | null = Number.isFinite(numR) ? Number(numR.toFixed(2)) : null;
+    if (computedR === null && Number.isFinite(numSl) && Number.isFinite(numTp) && numSl !== numEntry) {
+      if (outcome === 'LOSS') computedR = -1;
+      else if (outcome === 'BREAKEVEN') computedR = 0;
+      else {
+        const risk = Math.abs(numEntry - numSl);
+        const reward = Math.abs(numTp - numEntry);
+        if (risk > 0.01) computedR = Number((reward / risk).toFixed(2));
+      }
+    }
+
     onAddEntry({
       timestamp: Date.now(),
+      instrument: instrument?.symbol || '1HZ100V',
+      htfBias: htfBias.trim() || mtf.htfBias,
+      ictSetup: ictSetup.trim() || 'Manual ICT',
+      entryTimeframe,
+      oteEntry: Number.isFinite(numOte) ? numOte : null,
+      stopLoss: Number.isFinite(numSl) ? numSl : null,
+      targetPrice: Number.isFinite(numTp) ? numTp : null,
+      rMultiple: computedR,
       entryPrice: numEntry,
       direction,
       durationMinutes: numDur,
@@ -124,8 +218,16 @@ export function TradeJournalView({
   const handleExportCsv = () => {
     const headers = [
       'DateTime',
+      'Instrument',
+      'HTFBias',
+      'ICTSetup',
+      'Timeframe',
       'Direction',
       'EntryPrice',
+      'OTEEntry',
+      'StopLoss',
+      'TargetPrice',
+      'RMultiple',
       'DurationMin',
       'Stake',
       'Barrier',
@@ -138,8 +240,16 @@ export function TradeJournalView({
     ];
     const rows = entries.map((e) => [
       new Date(e.timestamp).toISOString(),
+      e.instrument || '1HZ100V',
+      e.htfBias || '',
+      `"${(e.ictSetup || '').replace(/"/g, '""')}"`,
+      e.entryTimeframe || `${e.durationMinutes}m`,
       e.direction,
       e.entryPrice.toFixed(2),
+      e.oteEntry !== null && e.oteEntry !== undefined ? e.oteEntry.toFixed(2) : '',
+      e.stopLoss !== null && e.stopLoss !== undefined ? e.stopLoss.toFixed(2) : '',
+      e.targetPrice !== null && e.targetPrice !== undefined ? e.targetPrice.toFixed(2) : '',
+      e.rMultiple !== null && e.rMultiple !== undefined ? e.rMultiple.toFixed(2) : '',
       e.durationMinutes,
       e.stake.toFixed(2),
       e.barrier.toFixed(2),
@@ -155,7 +265,7 @@ export function TradeJournalView({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `v100_turbo_journal_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `v100_ict_journal_${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -170,10 +280,10 @@ export function TradeJournalView({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-lg sm:text-xl font-semibold text-slate-100">
-            Trade Journal
+            Trade Journal & ICT Execution Log
           </h1>
           <p className="text-xs text-slate-400">
-            Record every Turbo trade manually. Performance metrics compute strictly from your logged entries.
+            Log every trade with HTF bias, ICT setup, OTE entry, SL, target, and R multiple. Metrics derive strictly from your logged trades.
           </p>
         </div>
         {entries.length > 0 && (
@@ -197,9 +307,10 @@ export function TradeJournalView({
           </div>
         </div>
         <div className="rounded-xl border border-slate-800 bg-[#0C1322] p-3">
-          <div className="text-xs text-slate-400">Win Rate</div>
+          <div className="text-xs text-slate-400">Win Rate / Avg R</div>
           <div className="mt-1 font-mono tabular-nums text-lg font-bold text-sky-400">
             {stats.totalTrades > 0 ? `${stats.winRate.toFixed(1)}%` : '—'}
+            {stats.averageRMultiple !== null ? ` · ${stats.averageRMultiple}R` : ''}
           </div>
         </div>
         <div className="rounded-xl border border-slate-800 bg-[#0C1322] p-3">
@@ -232,7 +343,7 @@ export function TradeJournalView({
             onClick={handleFillFromLive}
             className="min-h-[36px] px-3 rounded-lg border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-xs font-medium text-sky-300 transition-colors"
           >
-            Sync Live Price & Setup
+            Sync Live Price & ICT Setup
           </button>
         </div>
 
@@ -370,6 +481,112 @@ export function TradeJournalView({
           </div>
         </div>
 
+        {/* ICT Multi-Timeframe & Fibonacci OTE Metadata Fields */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3 pt-2 border-t border-slate-800/80">
+          <div>
+            <label htmlFor="j-htf" className="text-xs text-slate-400 block mb-1">
+              HTF Bias
+            </label>
+            <select
+              id="j-htf"
+              value={htfBias}
+              onChange={(e) => setHtfBias(e.target.value)}
+              className="w-full min-h-[40px] px-2.5 rounded-lg bg-[#09101D] border border-slate-800 text-xs font-mono text-slate-100"
+            >
+              <option value="BULLISH">BULLISH</option>
+              <option value="BEARISH">BEARISH</option>
+              <option value="NEUTRAL">NEUTRAL</option>
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="j-tf" className="text-xs text-slate-400 block mb-1">
+              Entry TF
+            </label>
+            <select
+              id="j-tf"
+              value={entryTimeframe}
+              onChange={(e) => setEntryTimeframe(e.target.value as ChartInterval)}
+              className="w-full min-h-[40px] px-2.5 rounded-lg bg-[#09101D] border border-slate-800 text-xs font-mono uppercase text-slate-100"
+            >
+              {ALL_CHART_INTERVALS.map((tf) => (
+                <option key={tf} value={tf}>
+                  {tf}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="col-span-2 sm:col-span-1 lg:col-span-2">
+            <label htmlFor="j-setup" className="text-xs text-slate-400 block mb-1">
+              ICT Setup Type
+            </label>
+            <input
+              id="j-setup"
+              type="text"
+              value={ictSetup}
+              onChange={(e) => setIctSetup(e.target.value)}
+              placeholder="e.g., Sweep + MSS + Fib OTE"
+              className="w-full min-h-[40px] px-2.5 rounded-lg bg-[#09101D] border border-slate-800 text-xs text-slate-100"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="j-ote" className="text-xs text-slate-400 block mb-1">
+              OTE Entry
+            </label>
+            <input
+              id="j-ote"
+              type="number"
+              step="0.01"
+              value={oteEntry}
+              onChange={(e) => setOteEntry(e.target.value)}
+              placeholder="70.5%"
+              className="w-full min-h-[40px] px-2.5 rounded-lg bg-[#09101D] border border-slate-800 text-xs font-mono text-slate-100"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="j-sl" className="text-xs text-slate-400 block mb-1">
+              Stop Loss
+            </label>
+            <input
+              id="j-sl"
+              type="number"
+              step="0.01"
+              value={stopLoss}
+              onChange={(e) => setStopLoss(e.target.value)}
+              className="w-full min-h-[40px] px-2.5 rounded-lg bg-[#09101D] border border-slate-800 text-xs font-mono text-slate-100"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="j-tp" className="text-xs text-slate-400 block mb-1">
+              Target / R:R
+            </label>
+            <div className="grid grid-cols-2 gap-1">
+              <input
+                id="j-tp"
+                type="number"
+                step="0.01"
+                value={targetPrice}
+                onChange={(e) => setTargetPrice(e.target.value)}
+                placeholder="TP"
+                className="w-full min-h-[40px] px-2 rounded-lg bg-[#09101D] border border-slate-800 text-xs font-mono text-slate-100"
+              />
+              <input
+                aria-label="R multiple"
+                type="number"
+                step="0.1"
+                value={rMultipleInput}
+                onChange={(e) => setRMultipleInput(e.target.value)}
+                placeholder="R"
+                className="w-full min-h-[40px] px-2 rounded-lg bg-[#09101D] border border-slate-800 text-xs font-mono text-slate-100"
+              />
+            </div>
+          </div>
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="sm:col-span-2">
             <label htmlFor="j-reason" className="text-xs text-slate-400 block mb-1">
@@ -380,7 +597,7 @@ export function TradeJournalView({
               type="text"
               value={reason}
               onChange={(e) => setReason(e.target.value)}
-              placeholder="e.g., 1m HH/HL structure + EMA9>21 + clean lower barrier"
+              placeholder="e.g., 15m/5m bearish + 1m BSL sweep + MSS + Fib OTE retracement"
               className="w-full min-h-[44px] px-3 rounded-lg bg-[#09101D] border border-slate-800 focus:border-sky-500 focus:outline-none text-sm text-slate-100"
             />
           </div>
@@ -451,7 +668,7 @@ export function TradeJournalView({
 
         {filteredEntries.length === 0 ? (
           <div className="py-10 px-4 text-center text-xs text-slate-500">
-            No trades logged yet. Record your first executed Turbo trade above to track win rate, drawdown, and growth.
+            No trades logged yet. Record your first executed trade above to track win rate, R multiple, drawdown, and growth.
           </div>
         ) : (
           <div className="divide-y divide-slate-800/70">
@@ -469,20 +686,53 @@ export function TradeJournalView({
                     >
                       {item.direction}
                     </span>
+                    {item.entryTimeframe && (
+                      <>
+                        <span className="text-slate-500">·</span>
+                        <span className="font-mono uppercase text-sky-300">
+                          {item.entryTimeframe}
+                        </span>
+                      </>
+                    )}
+                    {item.htfBias && (
+                      <>
+                        <span className="text-slate-500">·</span>
+                        <span className="font-mono text-slate-300">HTF {item.htfBias}</span>
+                      </>
+                    )}
                     <span className="text-slate-500">·</span>
                     <span className="font-mono text-slate-200">
                       Entry {formatPrice(item.entryPrice)}
                     </span>
-                    <span className="text-slate-500">·</span>
-                    <span className="font-mono text-amber-300">
-                      Barrier {formatPrice(item.barrier)}
-                    </span>
-                    <span className="text-slate-500">·</span>
-                    <span className="font-mono text-slate-400">{item.durationMinutes}m</span>
+                    {item.stopLoss !== null && item.stopLoss !== undefined && (
+                      <>
+                        <span className="text-slate-500">·</span>
+                        <span className="font-mono text-fuchsia-300">
+                          SL {formatPrice(item.stopLoss)}
+                        </span>
+                      </>
+                    )}
+                    {item.targetPrice !== null && item.targetPrice !== undefined && (
+                      <>
+                        <span className="text-slate-500">·</span>
+                        <span className="font-mono text-emerald-300">
+                          TP {formatPrice(item.targetPrice)}
+                        </span>
+                      </>
+                    )}
+                    {item.rMultiple !== null && item.rMultiple !== undefined && (
+                      <>
+                        <span className="text-slate-500">·</span>
+                        <span className="font-mono text-sky-400">{item.rMultiple}R</span>
+                      </>
+                    )}
                     <span className="text-slate-500">·</span>
                     <span className="text-slate-400">{formatMsTimestamp(item.timestamp)}</span>
                   </div>
-                  <div className="text-xs text-slate-300">{item.reason}</div>
+                  <div className="text-xs text-slate-300">
+                    {item.ictSetup ? <strong className="text-slate-200">{item.ictSetup}: </strong> : null}
+                    {item.reason}
+                  </div>
                   {(item.notes || item.screenshotRef) && (
                     <div className="text-[11px] text-slate-400">
                       {item.screenshotRef && (

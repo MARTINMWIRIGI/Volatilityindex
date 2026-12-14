@@ -1,10 +1,22 @@
-import { AlertTriangle, ArrowDownRight, ArrowUpRight, Clock, ShieldAlert } from 'lucide-react';
-import type { IctAnalysisSnapshot, IctSignalEvaluation } from '../types/ict';
+import {
+  AlertTriangle,
+  ArrowDownRight,
+  ArrowUpRight,
+  Clock,
+  ShieldAlert,
+} from 'lucide-react';
+import type {
+  IctAnalysisSnapshot,
+  IctSignalEvaluation,
+  MtfIctSnapshot,
+  MtfSignalEvaluation,
+} from '../types/ict';
 import type {
   ChartInterval,
   ConnectionStatus,
   IndicatorSnapshot,
   InstrumentInfo,
+  NavTab,
   OhlcCandle,
   PriceActionAnalysis,
   SignalEvaluation,
@@ -12,19 +24,17 @@ import type {
   TurboConfig,
 } from '../types/trading';
 import { formatEpochTime, formatPrice } from '../utils/format';
-import { CandlestickChart } from './CandlestickChart';
-import { IctSignalCard } from './IctSignalCard';
+import { LazyChart } from './LazyChart';
 
 interface DashboardViewProps {
   status: ConnectionStatus;
   isStale: boolean;
+  isOnline: boolean;
   errorMessage: string | null;
   instrument: InstrumentInfo | null;
   latestTick: TickData | null;
   previousTickQuote: number | null;
-  candles1m: OhlcCandle[];
-  candles5m: OhlcCandle[];
-  candles15m: OhlcCandle[];
+  candlesByInterval: Record<ChartInterval, OhlcCandle[]>;
   chartInterval: ChartInterval;
   onChartIntervalChange: (interval: ChartInterval) => void;
   indicators: IndicatorSnapshot;
@@ -32,84 +42,90 @@ interface DashboardViewProps {
   signal: SignalEvaluation;
   ict: IctAnalysisSnapshot;
   ictSignal: IctSignalEvaluation;
+  mtf: MtfIctSnapshot;
+  mtfSignal: MtfSignalEvaluation;
   turboConfig: TurboConfig;
   isCooldownActive: boolean;
   cooldownReason: string | null;
-  onOpenTurboSetup: () => void;
-  onLogTradeFromSignal: () => void;
-  onOpenAnalysis: () => void;
+  onNavigate: (tab: NavTab) => void;
 }
 
 export function DashboardView({
   status,
   isStale,
+  isOnline,
   errorMessage,
   instrument,
   latestTick,
   previousTickQuote,
-  candles1m,
-  candles5m,
-  candles15m,
+  candlesByInterval,
   chartInterval,
   onChartIntervalChange,
-  indicators,
   priceAction,
   signal,
   ict,
   ictSignal,
+  mtf,
+  mtfSignal,
   turboConfig,
   isCooldownActive,
   cooldownReason,
-  onOpenTurboSetup,
-  onLogTradeFromSignal,
-  onOpenAnalysis,
+  onNavigate,
 }: DashboardViewProps) {
   const livePrice = latestTick?.quote ?? null;
   const tickDelta =
     livePrice !== null && previousTickQuote !== null ? livePrice - previousTickQuote : 0;
 
-  const decisionStyles =
-    signal.decision === 'UP'
-      ? {
-          border: 'border-emerald-500/40',
-          bg: 'bg-emerald-500/10',
-          text: 'text-emerald-400',
-          label: 'UP',
-          Icon: ArrowUpRight,
-        }
-      : signal.decision === 'DOWN'
-        ? {
-            border: 'border-rose-500/40',
-            bg: 'bg-rose-500/10',
-            text: 'text-rose-400',
-            label: 'DOWN',
-            Icon: ArrowDownRight,
-          }
-        : {
-            border: 'border-amber-500/40',
-            bg: 'bg-amber-500/10',
-            text: 'text-amber-400',
-            label: 'WAIT',
-            Icon: Clock,
-          };
+  // Primary decision combines MTF & 1m ICT safety: WAIT whenever feed is unhealthy/offline or setup incomplete
+  const effectiveDecision =
+    mtfSignal.decision !== 'WAIT / NO TRADE'
+      ? mtfSignal.decision
+      : ictSignal.decision;
 
-  const DecisionIcon = decisionStyles.Icon;
+  const isUp = effectiveDecision === 'ENTER UP';
+  const isDown = effectiveDecision === 'ENTER DOWN';
+
+  const tone = isUp
+    ? {
+        border: 'border-emerald-500/40',
+        bg: 'bg-emerald-500/10',
+        text: 'text-emerald-400',
+        Icon: ArrowUpRight,
+      }
+    : isDown
+      ? {
+          border: 'border-rose-500/40',
+          bg: 'bg-rose-500/10',
+          text: 'text-rose-400',
+          Icon: ArrowDownRight,
+        }
+      : {
+          border: 'border-amber-500/40',
+          bg: 'bg-amber-500/10',
+          text: 'text-amber-400',
+          Icon: Clock,
+        };
+
+  const DecisionIcon = tone.Icon;
+  const fibOte = mtfSignal.activeFibOte ?? mtf.primaryFibOte;
 
   return (
     <div className="space-y-4">
-      {/* Feed Alert / Cooldown Warning */}
-      {(errorMessage || isStale || status !== 'LIVE') && (
+      {/* Offline / Feed Alert Banner */}
+      {(!isOnline || errorMessage || isStale || status !== 'LIVE') && (
         <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex items-start gap-3 text-xs sm:text-sm text-amber-200">
           <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
           <div className="space-y-0.5">
             <div className="font-semibold">
-              {status === 'LIVE' && isStale
-                ? 'Stale Market Data Detected'
-                : `Feed Status: ${status}`}
+              {!isOnline
+                ? 'Offline Mode — Cached Workspace Active'
+                : status === 'LIVE' && isStale
+                  ? 'Stale Market Feed'
+                  : `Deriv Feed: ${status}`}
             </div>
             <p className="text-amber-200/80">
               {errorMessage ||
-                'Directional recommendations are locked to WAIT until live 1-second tick streaming and historical candles stabilize.'}
+                'Directional trade signals remain locked to WAIT until live 1s streaming resumes.'}
             </p>
           </div>
         </div>
@@ -120,29 +136,21 @@ export function DashboardView({
           <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
           <div>
             <span className="font-semibold">Capital Protection Cooldown Active: </span>
-            <span>{cooldownReason || 'Daily risk limit reached. Stand aside from new entries.'}</span>
+            <span>{cooldownReason || 'Daily loss limit reached. Stand aside.'}</span>
           </div>
         </div>
       )}
 
-      {/* Prominent ICT Multi-Timeframe Entry Signal Card */}
-      <IctSignalCard
-        ict={ict}
-        ictSignal={ictSignal}
-        onOpenAnalysis={onOpenAnalysis}
-        onOpenTurboSetup={onOpenTurboSetup}
-      />
-
-      {/* Top Row: Live Price Anchor + Classic 1m Turbo Indicator Signal */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        {/* Live Price & Structure Summary */}
-        <section className="lg:col-span-5 rounded-xl border border-slate-800 bg-[#0C1322] p-4 flex flex-col justify-between gap-4">
+      {/* Priority Hero Strip: Live Price + Recommendation + HTF Bias + Fib OTE */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        {/* Live Price & Market Session */}
+        <section className="lg:col-span-5 rounded-xl border border-slate-800 bg-[#0C1322] p-4 flex flex-col justify-between gap-3">
           <div className="flex items-start justify-between gap-3">
             <div>
               <div className="text-xs text-slate-400">
-                {instrument ? instrument.displayName : 'Resolving Volatility 100 (1s)...'}
+                {instrument ? instrument.displayName : 'Volatility 100 (1s) Index'}
               </div>
-              <div className="mt-1 flex items-baseline gap-3 font-mono tabular-nums">
+              <div className="mt-1 flex items-baseline gap-2.5 font-mono tabular-nums">
                 <span
                   className={`text-3xl sm:text-4xl font-bold tracking-tight ${
                     tickDelta > 0
@@ -166,96 +174,65 @@ export function DashboardView({
                 )}
               </div>
             </div>
+
             <div className="text-right text-xs font-mono tabular-nums text-slate-400">
-              <div>Symbol: {instrument?.symbol ?? '—'}</div>
-              <div className="mt-0.5">Tick: {formatEpochTime(latestTick?.epoch)}</div>
+              <div className="text-slate-200 font-semibold">
+                {!isOnline ? 'OFFLINE' : isStale ? 'STALE' : status}
+              </div>
+              <div className="mt-0.5">Update: {formatEpochTime(latestTick?.epoch)}</div>
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-3 pt-3 border-t border-slate-800/80 text-xs">
+          <div className="grid grid-cols-2 gap-3 pt-3 border-t border-slate-800/80 text-xs">
             <div>
-              <div className="text-slate-400">1m Market Trend</div>
+              <div className="text-slate-400">HTF Directional Bias</div>
               <div
-                className={`mt-0.5 font-semibold ${
-                  priceAction.structureTrend === 'BULLISH'
+                className={`mt-0.5 font-mono font-bold ${
+                  mtf.htfBias === 'BULLISH'
                     ? 'text-emerald-400'
-                    : priceAction.structureTrend === 'BEARISH'
+                    : mtf.htfBias === 'BEARISH'
                       ? 'text-rose-400'
                       : 'text-amber-400'
                 }`}
               >
-                {priceAction.structureTrend}
+                {mtf.htfBias}
               </div>
+              <div className="text-[11px] text-slate-500 truncate">{mtf.alignmentSummary}</div>
             </div>
-            <div>
-              <div className="text-slate-400">Last Closed 1m</div>
-              <div
-                className={`mt-0.5 font-semibold ${
-                  priceAction.lastCandleDirection === 'BULLISH'
-                    ? 'text-emerald-400'
-                    : priceAction.lastCandleDirection === 'BEARISH'
-                      ? 'text-rose-400'
-                      : 'text-slate-300'
-                }`}
-              >
-                {priceAction.lastCandleDirection}
-              </div>
-            </div>
-            <div>
-              <div className="text-slate-400">Volatility (ATR 14)</div>
-              <div className="mt-0.5 font-mono tabular-nums font-semibold text-slate-100">
-                {formatPrice(indicators.atr14)} pts ({indicators.volatilityRegime})
-              </div>
-            </div>
-            <div>
-              <div className="text-slate-400">Momentum</div>
-              <div className="mt-0.5 font-semibold text-slate-100 truncate">
-                {signal.volatilitySummary.momentumState}
-              </div>
-            </div>
-          </div>
 
-          <div className="grid grid-cols-2 gap-3 pt-3 border-t border-slate-800/80 text-xs font-mono tabular-nums">
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400 font-sans">Support</span>
-              <span className="text-emerald-400 font-semibold">
-                {formatPrice(priceAction.nearestSupport)}
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400 font-sans">Resistance</span>
-              <span className="text-rose-400 font-semibold">
-                {formatPrice(priceAction.nearestResistance)}
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400 font-sans">Swing Low</span>
-              <span className="text-slate-200">{formatPrice(priceAction.recentSwingLow)}</span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400 font-sans">Swing High</span>
-              <span className="text-slate-200">{formatPrice(priceAction.recentSwingHigh)}</span>
+            <div>
+              <div className="text-slate-400">Market Window (24/7 Synthetic)</div>
+              <div className="mt-0.5 font-mono font-semibold text-slate-200 truncate">
+                {ict.referenceLevels.utcSessionLabel.replace(' Reference', '')}
+              </div>
+              <div className="text-[11px] font-mono text-slate-500">
+                PDH {formatPrice(mtf.referenceLevels.pdh)} · PDL {formatPrice(mtf.referenceLevels.pdl)}
+              </div>
             </div>
           </div>
         </section>
 
-        {/* Classic 1m Indicator Signal Card */}
-        <section className={`lg:col-span-7 rounded-xl border ${decisionStyles.border} bg-[#0C1322] p-4 flex flex-col justify-between gap-4`}>
+        {/* Clear Trade Recommendation + Fib OTE + Confluence */}
+        <section
+          className={`lg:col-span-7 rounded-xl border ${tone.border} bg-[#0C1322] p-4 flex flex-col justify-between gap-3`}
+        >
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex items-center gap-3">
-              <div className={`w-12 h-12 rounded-xl border ${decisionStyles.border} ${decisionStyles.bg} flex items-center justify-center`}>
-                <DecisionIcon className={`w-6 h-6 ${decisionStyles.text}`} />
+              <div
+                className={`w-12 h-12 rounded-xl border ${tone.border} ${tone.bg} flex items-center justify-center shrink-0`}
+              >
+                <DecisionIcon className={`w-6 h-6 ${tone.text}`} />
               </div>
               <div>
                 <div className="text-xs text-slate-400">
-                  Classic 1m Indicator Check · {signal.alignedCount}/{signal.totalRules} rules aligned
+                  ICT Multi-Timeframe Recommendation
                 </div>
-                <div className="flex items-baseline gap-3">
-                  <span className={`text-2xl sm:text-3xl font-bold tracking-tight ${decisionStyles.text}`}>
-                    {decisionStyles.label}
+                <div className="flex flex-wrap items-baseline gap-3">
+                  <span className={`text-2xl sm:text-3xl font-bold tracking-tight ${tone.text}`}>
+                    {effectiveDecision}
                   </span>
-                  <span className="text-xs font-medium text-slate-300">
-                    {signal.setupQuality}
+                  <span className="font-mono text-xs sm:text-sm font-semibold text-sky-400">
+                    Confluence: {mtfSignal.confluenceScore}/100
                   </span>
                 </div>
               </div>
@@ -264,74 +241,67 @@ export function DashboardView({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={onOpenTurboSetup}
-                className="min-h-[40px] px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap shrink-0"
+                onClick={() => onNavigate('signals')}
+                className="min-h-[40px] px-3 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap"
               >
-                Barrier Check
+                Full Checklist
               </button>
               <button
                 type="button"
-                onClick={onLogTradeFromSignal}
-                className="min-h-[40px] px-3 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                onClick={() => onNavigate('mtf')}
+                className="min-h-[40px] px-3 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold transition-colors whitespace-nowrap"
               >
-                Log Trade
+                MTF Matrix
               </button>
             </div>
           </div>
 
-          {/* Primary Reasons */}
-          <div className="space-y-1.5 text-xs sm:text-sm">
-            {signal.reasons.map((reason, idx) => (
-              <p key={idx} className="text-slate-200 leading-relaxed">
-                {reason}
-              </p>
-            ))}
-          </div>
+          <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+            {mtfSignal.setupExplanation}
+          </p>
 
-          {/* Supporting vs Conflicting Factors */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-slate-800/80 text-xs">
-            <div className="space-y-1">
-              <div className="font-semibold text-emerald-400">Supporting Indicators</div>
-              {signal.supportingIndicators.length > 0 ? (
-                <ul className="space-y-1 text-slate-300">
-                  {signal.supportingIndicators.slice(0, 3).map((item, i) => (
-                    <li key={i} className="leading-snug">
-                      · {item}
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="text-slate-500">None currently aligned.</p>
-              )}
+          {/* Compact ICT Setup & Fib OTE Strip */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-slate-800/80 text-xs font-mono tabular-nums">
+            <div className="rounded-lg bg-[#09101D] border border-slate-800 p-2.5">
+              <div className="font-sans text-slate-400">ICT Setup</div>
+              <div className="mt-0.5 font-semibold text-slate-100 truncate">
+                {mtfSignal.setupLabel}
+              </div>
             </div>
 
-            <div className="space-y-1">
-              <div className="font-semibold text-amber-400">Conflicting / Risk Factors</div>
-              {signal.conflictingIndicators.length > 0 ? (
-                <ul className="space-y-1 text-slate-300">
-                  {signal.conflictingIndicators.slice(0, 3).map((item, i) => (
-                    <li key={i} className="leading-snug">
-                      · {item}
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="text-slate-400">No immediate indicator conflicts.</p>
-              )}
+            <div className="rounded-lg bg-[#09101D] border border-slate-800 p-2.5">
+              <div className="font-sans text-slate-400">Fib OTE (62%–79%)</div>
+              <div className="mt-0.5 font-semibold text-sky-300">
+                {fibOte
+                  ? `${formatPrice(fibOte.oteLow)}–${formatPrice(fibOte.oteHigh)}`
+                  : 'Waiting leg'}
+              </div>
             </div>
-          </div>
 
-          <div className="text-[11px] text-slate-500 border-t border-slate-800/60 pt-2">
-            Rule-alignment rating reflects deterministic indicator and structure agreement only — not a statistical probability of winning.
+            <div className="rounded-lg bg-[#09101D] border border-slate-800 p-2.5">
+              <div className="font-sans text-slate-400">Stop / Invalid.</div>
+              <div className="mt-0.5 font-semibold text-fuchsia-300">
+                {formatPrice(mtfSignal.stopLoss)}
+              </div>
+            </div>
+
+            <div className="rounded-lg bg-[#09101D] border border-slate-800 p-2.5">
+              <div className="font-sans text-slate-400">Target 1 / R:R</div>
+              <div className="mt-0.5 font-semibold text-emerald-400">
+                {formatPrice(mtfSignal.target1)}
+                {mtfSignal.riskRewardRatio ? ` (1:${mtfSignal.riskRewardRatio})` : ''}
+              </div>
+            </div>
           </div>
         </section>
       </div>
 
-      {/* Candlestick Chart with ICT Markers & Zones */}
-      <CandlestickChart
-        candles1m={candles1m}
-        candles5m={candles5m}
-        candles15m={candles15m}
+      {/* Live Candlestick Chart (Lazy Loaded) */}
+      <LazyChart
+        candles1m={candlesByInterval['1m']}
+        candles5m={candlesByInterval['5m']}
+        candles15m={candlesByInterval['15m']}
+        candlesByInterval={candlesByInterval}
         interval={chartInterval}
         onIntervalChange={onChartIntervalChange}
         nearestSupport={priceAction.nearestSupport}
@@ -340,85 +310,10 @@ export function DashboardView({
         barrierDirection={turboConfig.direction}
         ict={ict}
         ictSignal={ictSignal}
+        mtf={mtf}
+        mtfSignal={mtfSignal}
+        heightClass="h-[360px] sm:h-[440px]"
       />
-
-      {/* Technical Indicator Strip (EMA 9, 21, 50, RSI 14, MACD, ATR) */}
-      <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-        <div className="rounded-xl border border-slate-800 bg-[#0C1322] p-3">
-          <div className="text-xs text-slate-400">EMA 9 (1m)</div>
-          <div className="mt-1 font-mono tabular-nums text-base font-semibold text-sky-300">
-            {formatPrice(indicators.ema9)}
-          </div>
-          <div className="text-[11px] text-slate-400 mt-0.5">Slope: {indicators.ema9Slope}</div>
-        </div>
-
-        <div className="rounded-xl border border-slate-800 bg-[#0C1322] p-3">
-          <div className="text-xs text-slate-400">EMA 21 (1m)</div>
-          <div className="mt-1 font-mono tabular-nums text-base font-semibold text-amber-300">
-            {formatPrice(indicators.ema21)}
-          </div>
-          <div className="text-[11px] text-slate-400 mt-0.5">Slope: {indicators.ema21Slope}</div>
-        </div>
-
-        <div className="rounded-xl border border-slate-800 bg-[#0C1322] p-3">
-          <div className="text-xs text-slate-400">EMA 50 (1m)</div>
-          <div className="mt-1 font-mono tabular-nums text-base font-semibold text-violet-300">
-            {formatPrice(indicators.ema50)}
-          </div>
-          <div className="text-[11px] text-slate-400 mt-0.5">Slope: {indicators.ema50Slope}</div>
-        </div>
-
-        <div className="rounded-xl border border-slate-800 bg-[#0C1322] p-3">
-          <div className="text-xs text-slate-400">RSI 14 (1m)</div>
-          <div
-            className={`mt-1 font-mono tabular-nums text-base font-semibold ${
-              (indicators.rsi14 ?? 50) >= 70
-                ? 'text-amber-400'
-                : (indicators.rsi14 ?? 50) >= 52
-                  ? 'text-emerald-400'
-                  : (indicators.rsi14 ?? 50) <= 30
-                    ? 'text-amber-400'
-                    : (indicators.rsi14 ?? 50) <= 48
-                      ? 'text-rose-400'
-                      : 'text-slate-200'
-            }`}
-          >
-            {indicators.rsi14 !== null ? indicators.rsi14.toFixed(1) : '—'}
-          </div>
-          <div className="text-[11px] text-slate-400 mt-0.5">{indicators.rsiZone}</div>
-        </div>
-
-        <div className="rounded-xl border border-slate-800 bg-[#0C1322] p-3">
-          <div className="text-xs text-slate-400">MACD (12,26,9)</div>
-          <div
-            className={`mt-1 font-mono tabular-nums text-base font-semibold ${
-              indicators.macdBias === 'BULLISH'
-                ? 'text-emerald-400'
-                : indicators.macdBias === 'BEARISH'
-                  ? 'text-rose-400'
-                  : 'text-slate-200'
-            }`}
-          >
-            {indicators.macdHistogram !== null
-              ? `${indicators.macdHistogram >= 0 ? '+' : ''}${indicators.macdHistogram.toFixed(3)}`
-              : '—'}
-          </div>
-          <div className="text-[11px] text-slate-400 mt-0.5">
-            Line {indicators.macdLine !== null ? indicators.macdLine.toFixed(2) : '—'} ·{' '}
-            {indicators.macdBias}
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-slate-800 bg-[#0C1322] p-3">
-          <div className="text-xs text-slate-400">ATR 14 (1m)</div>
-          <div className="mt-1 font-mono tabular-nums text-base font-semibold text-slate-100">
-            {formatPrice(indicators.atr14)}
-          </div>
-          <div className="text-[11px] text-slate-400 mt-0.5">
-            Regime: {indicators.volatilityRegime}
-          </div>
-        </div>
-      </section>
     </div>
   );
 }

@@ -1,4 +1,9 @@
-import type { ConnectionStatus, InstrumentInfo, OhlcCandle, TickData } from '../types/trading';
+import {
+  aggregateCandles,
+  mergeTickIntoIntervalCandles,
+  normalizeDailyCandles,
+} from '../engine/candleAggregator';
+import type { ChartInterval, ConnectionStatus, InstrumentInfo, OhlcCandle, TickData } from '../types/trading';
 
 export const DERIV_PUBLIC_WS_URL = 'wss://api.derivws.com/trading/v1/options/ws/public';
 
@@ -40,6 +45,7 @@ export interface DerivFeedState {
   candles1m: OhlcCandle[];
   candles5m: OhlcCandle[];
   candles15m: OhlcCandle[];
+  candlesByInterval: Record<ChartInterval, OhlcCandle[]>;
   latestTick: TickData | null;
   previousTickQuote: number | null;
   lastTickReceivedAt: number | null;
@@ -58,40 +64,52 @@ export function mergeTickIntoCandles(
   quote: number,
   granularitySec: number,
 ): OhlcCandle[] {
+  const intervalMap: Record<number, ChartInterval> = {
+    60: '1m',
+    300: '5m',
+    900: '15m',
+    1800: '30m',
+    3600: '1h',
+    14400: '4h',
+    86400: '1d',
+    604800: '1w',
+  };
+  const interval = intervalMap[granularitySec];
+  if (interval) {
+    return mergeTickIntoIntervalCandles(candles, tickEpoch, quote, interval, MAX_CANDLES);
+  }
   if (candles.length === 0) return candles;
   const bucketEpoch = Math.floor(tickEpoch / granularitySec) * granularitySec;
   const last = candles[candles.length - 1];
-
-  if (bucketEpoch < last.epoch) {
-    return candles;
-  }
-
+  if (bucketEpoch < last.epoch) return candles;
   if (bucketEpoch === last.epoch) {
-    const updated: OhlcCandle = {
+    const next = candles.slice();
+    next[next.length - 1] = {
       epoch: last.epoch,
       open: last.open,
       high: Math.max(last.high, quote),
       low: Math.min(last.low, quote),
       close: quote,
     };
-    const next = candles.slice();
-    next[next.length - 1] = updated;
     return next;
   }
-
-  const newCandle: OhlcCandle = {
-    epoch: bucketEpoch,
-    open: quote,
-    high: quote,
-    low: quote,
-    close: quote,
-  };
-  const next = [...candles, newCandle];
-  if (next.length > MAX_CANDLES) {
-    return next.slice(next.length - MAX_CANDLES);
-  }
-  return next;
+  const next = [
+    ...candles,
+    { epoch: bucketEpoch, open: quote, high: quote, low: quote, close: quote },
+  ];
+  return next.length > MAX_CANDLES ? next.slice(next.length - MAX_CANDLES) : next;
 }
+
+const EMPTY_CANDLES_MAP: Record<ChartInterval, OhlcCandle[]> = {
+  '1m': [],
+  '5m': [],
+  '15m': [],
+  '30m': [],
+  '1h': [],
+  '4h': [],
+  '1d': [],
+  '1w': [],
+};
 
 export class DerivMarketFeed {
   private ws: WebSocket | null = null;
@@ -104,6 +122,8 @@ export class DerivMarketFeed {
   private subscriptionId: string | null = null;
   private lastTickEpoch = 0;
   private lastTickId: string | null = null;
+  private onlineHandler: (() => void) | null = null;
+  private offlineHandler: (() => void) | null = null;
 
   private state: DerivFeedState = {
     status: 'DISCONNECTED',
@@ -113,6 +133,7 @@ export class DerivMarketFeed {
     candles1m: [],
     candles5m: [],
     candles15m: [],
+    candlesByInterval: { ...EMPTY_CANDLES_MAP },
     latestTick: null,
     previousTickQuote: null,
     lastTickReceivedAt: null,
@@ -140,12 +161,22 @@ export class DerivMarketFeed {
   public start() {
     this.destroyed = false;
     this.startStaleMonitor();
+    this.attachNetworkListeners();
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      this.emit({
+        status: 'DISCONNECTED',
+        isStale: true,
+        errorMessage: 'Browser is offline. Waiting for internet connectivity to reconnect Deriv feed.',
+      });
+      return;
+    }
     this.connect(false);
   }
 
   public stop() {
     this.destroyed = true;
     this.clearTimers();
+    this.detachNetworkListeners();
     if (this.staleCheckTimer !== null) {
       window.clearInterval(this.staleCheckTimer);
       this.staleCheckTimer = null;
@@ -158,6 +189,44 @@ export class DerivMarketFeed {
     this.reconnectAttempt = 0;
     this.closeSocket();
     this.connect(true);
+  }
+
+  private attachNetworkListeners() {
+    if (typeof window === 'undefined' || this.onlineHandler) return;
+    this.onlineHandler = () => {
+      if (this.destroyed) return;
+      this.reconnectAttempt = 0;
+      this.emit({
+        status: 'RECONNECTING',
+        errorMessage: null,
+      });
+      this.closeSocket();
+      this.connect(true);
+    };
+    this.offlineHandler = () => {
+      if (this.destroyed) return;
+      this.clearTimers();
+      this.closeSocket();
+      this.emit({
+        status: 'DISCONNECTED',
+        isStale: true,
+        errorMessage: 'Internet connection lost. Offline cached workspace remains active.',
+      });
+    };
+    window.addEventListener('online', this.onlineHandler);
+    window.addEventListener('offline', this.offlineHandler);
+  }
+
+  private detachNetworkListeners() {
+    if (typeof window === 'undefined') return;
+    if (this.onlineHandler) {
+      window.removeEventListener('online', this.onlineHandler);
+      this.onlineHandler = null;
+    }
+    if (this.offlineHandler) {
+      window.removeEventListener('offline', this.offlineHandler);
+      this.offlineHandler = null;
+    }
   }
 
   private clearTimers() {
@@ -214,6 +283,15 @@ export class DerivMarketFeed {
 
   private connect(isRetry: boolean) {
     if (this.destroyed) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      this.emit({
+        status: 'DISCONNECTED',
+        isStale: true,
+        errorMessage: 'Offline mode active. Will automatically reconnect when online.',
+      });
+      return;
+    }
+
     this.clearTimers();
     this.closeSocket();
 
@@ -277,6 +355,7 @@ export class DerivMarketFeed {
 
   private scheduleReconnect() {
     if (this.destroyed || this.reconnectTimer !== null) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     const delayMs = Math.min(10000, 1500 * Math.pow(1.5, this.reconnectAttempt));
     this.reconnectAttempt += 1;
     this.reconnectTimer = window.setTimeout(() => {
@@ -327,44 +406,32 @@ export class DerivMarketFeed {
 
       this.emit({ instrument });
 
-      // Request 300 historical 1-minute candles (primary analysis timeframe)
-      socket.send(
-        JSON.stringify({
-          ticks_history: resolvedSymbol,
-          adjust_start_time: 1,
-          count: 300,
-          end: 'latest',
-          granularity: 60,
-          style: 'candles',
-          passthrough: { granularity: 60 },
-        }),
-      );
+      // Request real historical candles across all Deriv-supported granularities (1m .. 1d)
+      const requests: { granularity: number; count: number }[] = [
+        { granularity: 60, count: 500 },
+        { granularity: 300, count: 400 },
+        { granularity: 900, count: 350 },
+        { granularity: 1800, count: 300 },
+        { granularity: 3600, count: 300 },
+        { granularity: 14400, count: 250 },
+        { granularity: 86400, count: 366 },
+      ];
 
-      // Request 5m and 15m history for chart interval selector
-      socket.send(
-        JSON.stringify({
-          ticks_history: resolvedSymbol,
-          adjust_start_time: 1,
-          count: 200,
-          end: 'latest',
-          granularity: 300,
-          style: 'candles',
-          passthrough: { granularity: 300 },
-        }),
-      );
-      socket.send(
-        JSON.stringify({
-          ticks_history: resolvedSymbol,
-          adjust_start_time: 1,
-          count: 150,
-          end: 'latest',
-          granularity: 900,
-          style: 'candles',
-          passthrough: { granularity: 900 },
-        }),
-      );
+      for (const req of requests) {
+        socket.send(
+          JSON.stringify({
+            ticks_history: resolvedSymbol,
+            adjust_start_time: 1,
+            count: req.count,
+            end: 'latest',
+            granularity: req.granularity,
+            style: 'candles',
+            passthrough: { granularity: req.granularity },
+          }),
+        );
+      }
 
-      // Subscribe to live ticks
+      // Subscribe to live 1s ticks
       socket.send(
         JSON.stringify({
           ticks: resolvedSymbol,
@@ -400,6 +467,10 @@ export class DerivMarketFeed {
       }
       let parsed = Array.from(byEpoch.values()).sort((a, b) => a.epoch - b.epoch);
 
+      if (granularity === 86400) {
+        parsed = normalizeDailyCandles(parsed);
+      }
+
       if (this.state.latestTick && parsed.length > 0) {
         parsed = mergeTickIntoCandles(
           parsed,
@@ -409,13 +480,41 @@ export class DerivMarketFeed {
         );
       }
 
-      if (granularity === 60) {
-        this.emit({ candles1m: parsed });
-      } else if (granularity === 300) {
-        this.emit({ candles5m: parsed });
-      } else if (granularity === 900) {
-        this.emit({ candles15m: parsed });
+      const nextMap = { ...this.state.candlesByInterval };
+      const granToInterval: Record<number, ChartInterval> = {
+        60: '1m',
+        300: '5m',
+        900: '15m',
+        1800: '30m',
+        3600: '1h',
+        14400: '4h',
+        86400: '1d',
+      };
+      const interval = granToInterval[granularity];
+      if (!interval) return;
+
+      nextMap[interval] = parsed;
+
+      // Aggregate fallback lower -> higher TFs if higher TF hasn't arrived yet
+      if (interval === '1m') {
+        if (nextMap['5m'].length === 0) nextMap['5m'] = aggregateCandles(parsed, '5m');
+        if (nextMap['15m'].length === 0) nextMap['15m'] = aggregateCandles(parsed, '15m');
+        if (nextMap['30m'].length === 0) nextMap['30m'] = aggregateCandles(parsed, '30m');
       }
+      if (interval === '1h' && nextMap['4h'].length === 0) {
+        nextMap['4h'] = aggregateCandles(parsed, '4h');
+      }
+      // Aggregate Daily -> Weekly (Monday 00:00 UTC)
+      if (interval === '1d') {
+        nextMap['1w'] = aggregateCandles(parsed, '1w');
+      }
+
+      this.emit({
+        candles1m: nextMap['1m'],
+        candles5m: nextMap['5m'],
+        candles15m: nextMap['15m'],
+        candlesByInterval: nextMap,
+      });
       return;
     }
 
@@ -426,7 +525,6 @@ export class DerivMarketFeed {
 
       if (!Number.isFinite(epoch) || !Number.isFinite(quote)) return;
 
-      // Strict duplicate-tick protection
       if (epoch < this.lastTickEpoch) return;
       if (epoch === this.lastTickEpoch && (!raw.id || raw.id === this.lastTickId)) {
         return;
@@ -454,9 +552,17 @@ export class DerivMarketFeed {
         receivedAt: now,
       };
 
-      const candles1m = mergeTickIntoCandles(this.state.candles1m, epoch, quote, 60);
-      const candles5m = mergeTickIntoCandles(this.state.candles5m, epoch, quote, 300);
-      const candles15m = mergeTickIntoCandles(this.state.candles15m, epoch, quote, 900);
+      const prevMap = this.state.candlesByInterval;
+      const nextMap: Record<ChartInterval, OhlcCandle[]> = {
+        '1m': mergeTickIntoIntervalCandles(prevMap['1m'], epoch, quote, '1m', MAX_CANDLES),
+        '5m': mergeTickIntoIntervalCandles(prevMap['5m'], epoch, quote, '5m', MAX_CANDLES),
+        '15m': mergeTickIntoIntervalCandles(prevMap['15m'], epoch, quote, '15m', MAX_CANDLES),
+        '30m': mergeTickIntoIntervalCandles(prevMap['30m'], epoch, quote, '30m', MAX_CANDLES),
+        '1h': mergeTickIntoIntervalCandles(prevMap['1h'], epoch, quote, '1h', MAX_CANDLES),
+        '4h': mergeTickIntoIntervalCandles(prevMap['4h'], epoch, quote, '4h', MAX_CANDLES),
+        '1d': mergeTickIntoIntervalCandles(prevMap['1d'], epoch, quote, '1d', MAX_CANDLES),
+        '1w': mergeTickIntoIntervalCandles(prevMap['1w'], epoch, quote, '1w', MAX_CANDLES),
+      };
 
       this.emit({
         status: 'LIVE',
@@ -465,9 +571,10 @@ export class DerivMarketFeed {
         latestTick: tick,
         previousTickQuote: prevQuote,
         lastTickReceivedAt: now,
-        candles1m,
-        candles5m,
-        candles15m,
+        candles1m: nextMap['1m'],
+        candles5m: nextMap['5m'],
+        candles15m: nextMap['15m'],
+        candlesByInterval: nextMap,
       });
     }
   }

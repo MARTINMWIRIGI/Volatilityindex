@@ -1,4 +1,10 @@
-import type { IctAnalysisSnapshot, IctSignalEvaluation } from '../types/ict';
+import { INTERVAL_SECONDS } from '../engine/candleAggregator';
+import type {
+  IctAnalysisSnapshot,
+  IctSignalEvaluation,
+  MtfIctSnapshot,
+  MtfSignalEvaluation,
+} from '../types/ict';
 import type {
   ChartInterval,
   OhlcCandle,
@@ -8,18 +14,21 @@ import type {
   TurboConfig,
 } from '../types/trading';
 import { formatEpochTime, formatPrice } from '../utils/format';
-import { CandlestickChart } from './CandlestickChart';
+import { LazyChart } from './LazyChart';
 
 interface LiveChartViewProps {
   candles1m: OhlcCandle[];
   candles5m: OhlcCandle[];
   candles15m: OhlcCandle[];
+  candlesByInterval: Record<ChartInterval, OhlcCandle[]>;
   chartInterval: ChartInterval;
   onChartIntervalChange: (interval: ChartInterval) => void;
   priceAction: PriceActionAnalysis;
   signal: SignalEvaluation;
   ict: IctAnalysisSnapshot;
   ictSignal: IctSignalEvaluation;
+  mtf: MtfIctSnapshot;
+  mtfSignal: MtfSignalEvaluation;
   turboConfig: TurboConfig;
   recentTicks: TickData[];
 }
@@ -28,47 +37,57 @@ export function LiveChartView({
   candles1m,
   candles5m,
   candles15m,
+  candlesByInterval,
   chartInterval,
   onChartIntervalChange,
   priceAction,
   signal,
   ict,
   ictSignal,
+  mtf,
+  mtfSignal,
   turboConfig,
   recentTicks,
 }: LiveChartViewProps) {
   const latestTick = recentTicks[0] ?? null;
-  const secondsIntoCandle = latestTick ? latestTick.epoch % 60 : 0;
-  const secondsRemaining = latestTick ? 60 - secondsIntoCandle : null;
+  const intervalSec = INTERVAL_SECONDS[chartInterval] || 60;
+  const secondsIntoCandle = latestTick ? latestTick.epoch % intervalSec : 0;
+  const secondsRemaining = latestTick ? intervalSec - secondsIntoCandle : null;
+
+  const activeBars = candlesByInterval[chartInterval] ?? candles1m;
+  const tfSnap = mtf.byTimeframe[chartInterval];
+  const fibOte = mtfSignal.activeFibOte ?? tfSnap.fibOte ?? mtf.primaryFibOte;
+  const markers = tfSnap.chartMarkers.length > 0 ? tfSnap.chartMarkers : ict.chartMarkers;
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-lg sm:text-xl font-semibold text-slate-100">
-            Live Candlestick Terminal
+            Live Candlestick Terminal ({chartInterval.toUpperCase()})
           </h1>
           <p className="text-xs text-slate-400">
-            300-bar historical buffer updated every second from live Deriv ticks, with ICT markers and liquidity levels.
+            Multi-timeframe Deriv OHLC candles updated every second from live ticks, with shaded FVG, Order Block, and Fib OTE zones.
           </p>
         </div>
         <div className="flex items-center gap-4 text-xs font-mono tabular-nums text-slate-300">
           <span>
-            1m Bar Close In:{' '}
+            {chartInterval.toUpperCase()} Close In:{' '}
             <strong className="text-sky-400">
               {secondsRemaining !== null ? `${secondsRemaining}s` : '—'}
             </strong>
           </span>
           <span>
-            1m Bars Loaded: <strong>{candles1m.length}</strong>
+            Bars Loaded: <strong>{activeBars.length}</strong>
           </span>
         </div>
       </div>
 
-      <CandlestickChart
+      <LazyChart
         candles1m={candles1m}
         candles5m={candles5m}
         candles15m={candles15m}
+        candlesByInterval={candlesByInterval}
         interval={chartInterval}
         onIntervalChange={onChartIntervalChange}
         nearestSupport={priceAction.nearestSupport}
@@ -77,24 +96,34 @@ export function LiveChartView({
         barrierDirection={turboConfig.direction}
         ict={ict}
         ictSignal={ictSignal}
-        heightClass="h-[420px] sm:h-[520px]"
+        mtf={mtf}
+        mtfSignal={mtfSignal}
+        heightClass="h-[420px] sm:h-[540px]"
       />
 
       {/* Level Summary + Live Tick Tape */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <div className="lg:col-span-5 rounded-xl border border-slate-800 bg-[#0C1322] p-4 space-y-3">
-          <h2 className="text-sm font-semibold text-slate-100">Active Chart & ICT Levels</h2>
+          <h2 className="text-sm font-semibold text-slate-100">
+            Active Chart & ICT Levels ({chartInterval.toUpperCase()})
+          </h2>
           <div className="divide-y divide-slate-800/80 text-xs font-mono tabular-nums">
             <div className="py-2 flex items-center justify-between">
               <span className="text-slate-400 font-sans">Buy-Side Liquidity (BSL)</span>
               <span className="text-rose-400 font-semibold">
-                {formatPrice(ict.bslLevels[0] ?? priceAction.nearestResistance)}
+                {formatPrice(tfSnap.bslLevels[0] ?? ict.bslLevels[0] ?? priceAction.nearestResistance)}
               </span>
             </div>
             <div className="py-2 flex items-center justify-between">
               <span className="text-slate-400 font-sans">Sell-Side Liquidity (SSL)</span>
               <span className="text-emerald-400 font-semibold">
-                {formatPrice(ict.sslLevels[0] ?? priceAction.nearestSupport)}
+                {formatPrice(tfSnap.sslLevels[0] ?? ict.sslLevels[0] ?? priceAction.nearestSupport)}
+              </span>
+            </div>
+            <div className="py-2 flex items-center justify-between">
+              <span className="text-slate-400 font-sans">Fib OTE Zone (62%–79%)</span>
+              <span className="text-sky-300 font-semibold">
+                {fibOte ? `${formatPrice(fibOte.oteLow)}–${formatPrice(fibOte.oteHigh)}` : '—'}
               </span>
             </div>
             <div className="py-2 flex items-center justify-between">
@@ -108,19 +137,19 @@ export function LiveChartView({
             <div className="py-2 flex items-center justify-between">
               <span className="text-slate-400 font-sans">Dealing Range EQ (50%)</span>
               <span className="text-slate-200">
-                {formatPrice(ict.dealingRange?.equilibrium)}
+                {formatPrice(tfSnap.dealingRange?.equilibrium ?? ict.dealingRange?.equilibrium)}
               </span>
             </div>
             <div className="py-2 flex items-center justify-between">
-              <span className="text-slate-400 font-sans">Prev 5m High / Low</span>
+              <span className="text-slate-400 font-sans">Prev Day H / L (PDH / PDL)</span>
               <span className="text-slate-200">
-                {formatPrice(ict.referenceLevels.prev5mHigh)} / {formatPrice(ict.referenceLevels.prev5mLow)}
+                {formatPrice(mtf.referenceLevels.pdh)} / {formatPrice(mtf.referenceLevels.pdl)}
               </span>
             </div>
             <div className="py-2 flex items-center justify-between">
-              <span className="text-slate-400 font-sans">Prev 15m High / Low</span>
+              <span className="text-slate-400 font-sans">Prev Week H / L (PWH / PWL)</span>
               <span className="text-slate-200">
-                {formatPrice(ict.referenceLevels.prev15mHigh)} / {formatPrice(ict.referenceLevels.prev15mLow)}
+                {formatPrice(mtf.referenceLevels.pwh)} / {formatPrice(mtf.referenceLevels.pwl)}
               </span>
             </div>
           </div>
@@ -190,19 +219,19 @@ export function LiveChartView({
       <section className="rounded-xl border border-slate-800 bg-[#0C1322] p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-slate-100">
-            Detected ICT Chart Markers & Explanations
+            Detected ICT Markers ({chartInterval.toUpperCase()})
           </h2>
           <span className="text-xs text-slate-400">
             Confirmed on closed candles only (no look-ahead)
           </span>
         </div>
-        {ict.chartMarkers.length === 0 ? (
+        {markers.length === 0 ? (
           <p className="text-xs text-slate-500 py-4 text-center">
-            No confirmed ICT markers yet in the loaded window.
+            No confirmed ICT markers yet in the loaded {chartInterval.toUpperCase()} window.
           </p>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
-            {ict.chartMarkers
+            {markers
               .slice()
               .reverse()
               .slice(0, 10)
