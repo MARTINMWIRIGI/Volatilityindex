@@ -365,7 +365,7 @@ test('MTF decision engine gates WAIT when disconnected/stale or HTF conflicts, a
   assert.equal(conflictEval.decision, 'WAIT / NO TRADE');
 });
 
-test('AlertManager formats exact VOLATILITY 100 (1s) — ICT SETUP template and deduplicates within cooldown', () => {
+test('AlertManager formats exact VOLATILITY 100 (1s) — ICT SETUP template, emits HTF setup & LTF entry alerts, and deduplicates within cooldown', () => {
   const formatted = formatIctAlertMessage({
     bias: 'BULLISH',
     direction: 'ENTER UP',
@@ -375,10 +375,14 @@ test('AlertManager formats exact VOLATILITY 100 (1s) — ICT SETUP template and 
     targetText: '1822.00',
     rrText: '1:2.4',
     alignmentText: '7/8 timeframes support BULLISH',
+    htfBasisText: '4H/1H/30M/15M BULLISH (15M OTE)',
+    ltfTriggerText: '1m/5m ENTER UP · OTE + FVG Overlap',
   });
   assert.match(formatted, /^VOLATILITY 100 \(1s\) — ICT SETUP/);
   assert.match(formatted, /Bias: BULLISH/);
   assert.match(formatted, /Confluence Score: 91\/100/);
+  assert.match(formatted, /HTF Basis: 4H\/1H\/30M\/15M BULLISH/);
+  assert.match(formatted, /LTF Trigger: 1m\/5m ENTER UP/);
 
   const dedup = new AlertDeduplicator();
   assert.equal(dedup.canEmit('key-1', 90, 1_000_000), true);
@@ -387,18 +391,27 @@ test('AlertManager formats exact VOLATILITY 100 (1s) — ICT SETUP template and 
 
   const t0 = Date.UTC(2026, 11, 14, 16, 0, 0) / 1000;
   const dummyCandles = makeFlatTrendCandles(40, t0, 60, 1800, 0.5);
+  const htfSetup15m = makeFlatTrendCandles(24, t0 - 30 * 900, 900, 1785, 0.2, 0.6);
+  htfSetup15m.push(
+    { epoch: t0 - 6 * 900, open: 1790, high: 1791, low: 1788, close: 1789 },
+    { epoch: t0 - 5 * 900, open: 1789, high: 1790, low: 1786, close: 1788.5 },
+    { epoch: t0 - 4 * 900, open: 1788.5, high: 1789.5, low: 1787.5, close: 1788.0 }, // OB
+    { epoch: t0 - 3 * 900, open: 1788.2, high: 1804.0, low: 1788.0, close: 1803.5 }, // Displacement
+    { epoch: t0 - 2 * 900, open: 1803.5, high: 1808.0, low: 1796.0, close: 1807.0 }, // FVG 1789.5-1796.0
+    { epoch: t0 - 1 * 900, open: 1807.0, high: 1807.5, low: 1798.0, close: 1799.5 },
+  );
   const mtf = analyzeMultiTimeframeIct({
     candlesByInterval: {
       '1m': dummyCandles,
       '5m': dummyCandles,
-      '15m': dummyCandles,
+      '15m': htfSetup15m,
       '30m': dummyCandles,
       '1h': dummyCandles,
       '4h': dummyCandles,
       '1d': dummyCandles,
       '1w': dummyCandles,
     },
-    livePrice: 1820,
+    livePrice: 1799.5,
     config: DEFAULT_ICT_CONFIG,
   });
   const fakeSignal = evaluateMtfTradeDecision({
@@ -423,6 +436,17 @@ test('AlertManager formats exact VOLATILITY 100 (1s) — ICT SETUP template and 
   });
   assert.ok(events1.some((e) => e.triggerType === 'BULLISH_SETUP_READY'));
   assert.ok(events1.some((e) => e.triggerType === 'ENTRY_CONFIRMATION'));
+
+  const htfSetupEvent = events1.find((e) => e.category === 'HTF_SETUP');
+  assert.ok(htfSetupEvent, 'Expected HTF_SETUP alert when higher timeframes hold aligned setup basis');
+  assert.ok(htfSetupEvent.htfBasisSummary && htfSetupEvent.htfBasisSummary.includes('BULLISH'));
+
+  const ltfEntryEvent = events1.find(
+    (e) => e.category === 'LTF_ENTRY' && e.triggerType === 'ENTRY_CONFIRMATION',
+  );
+  assert.ok(ltfEntryEvent, 'Expected LTF_ENTRY alert backed by HTF basis');
+  assert.ok(ltfEntryEvent.htfBasisSummary && ltfEntryEvent.htfBasisSummary.length > 0);
+  assert.ok(ltfEntryEvent.ltfTriggerSummary && ltfEntryEvent.ltfTriggerSummary.includes('1m'));
 
   // Immediate repeat within cooldown produces no duplicate ready alert
   const events2 = evaluateAlertTriggers({

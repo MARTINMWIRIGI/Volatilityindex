@@ -73,20 +73,75 @@ export function CandlestickChart({
   const prevIntervalRef = useRef<ChartInterval>(interval);
   const initializedRef = useRef(false);
 
-  // Individual technical & ICT overlay toggles
-  const [showEma9, setShowEma9] = useState(true);
-  const [showEma21, setShowEma21] = useState(true);
-  const [showEma50, setShowEma50] = useState(false);
-  const [showLevels, setShowLevels] = useState(true);
-  const [showSwings, setShowSwings] = useState(true);
-  const [showShifts, setShowShifts] = useState(true);
-  const [showSweeps, setShowSweeps] = useState(true);
-  const [showLiquidity, setShowLiquidity] = useState(true);
-  const [showFvgs, setShowFvgs] = useState(true);
-  const [showOrderBlocks, setShowOrderBlocks] = useState(true);
-  const [showPremDisc, setShowPremDisc] = useState(false);
-  const [showFibOte, setShowFibOte] = useState(true);
-  const [showTradeLines, setShowTradeLines] = useState(true);
+  // Individual technical & ICT overlay toggles (all OFF by default until user turns them on)
+  const [overlays, setOverlays] = useState(() => {
+    const defaults = {
+      ema9: false,
+      ema21: false,
+      ema50: false,
+      levels: false,
+      swings: false,
+      shifts: false,
+      sweeps: false,
+      liquidity: false,
+      fvgs: false,
+      orderBlocks: false,
+      premDisc: false,
+      fibOte: false,
+      tradeLines: false,
+    };
+    try {
+      const raw = localStorage.getItem('v100_chart_overlays_v2');
+      if (!raw) return defaults;
+      return { ...defaults, ...JSON.parse(raw) };
+    } catch {
+      return defaults;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('v100_chart_overlays_v2', JSON.stringify(overlays));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [overlays]);
+
+  const showEma9 = overlays.ema9;
+  const showEma21 = overlays.ema21;
+  const showEma50 = overlays.ema50;
+  const showLevels = overlays.levels;
+  const showSwings = overlays.swings;
+  const showShifts = overlays.shifts;
+  const showSweeps = overlays.sweeps;
+  const showLiquidity = overlays.liquidity;
+  const showFvgs = overlays.fvgs;
+  const showOrderBlocks = overlays.orderBlocks;
+  const showPremDisc = overlays.premDisc;
+  const showFibOte = overlays.fibOte;
+  const showTradeLines = overlays.tradeLines;
+
+  const toggleOverlay = (key: keyof typeof overlays) => {
+    setOverlays((prev: typeof overlays) => ({ ...prev, [key]: !prev[key] }));
+  };
+  const clearAllOverlays = () => {
+    setOverlays({
+      ema9: false,
+      ema21: false,
+      ema50: false,
+      levels: false,
+      swings: false,
+      shifts: false,
+      sweeps: false,
+      liquidity: false,
+      fvgs: false,
+      orderBlocks: false,
+      premDisc: false,
+      fibOte: false,
+      tradeLines: false,
+    });
+  };
+
   const [hoveredCandle, setHoveredCandle] = useState<OhlcCandle | null>(null);
 
   const activeCandles = useMemo(() => {
@@ -548,20 +603,22 @@ export function CandlestickChart({
   const displayBar = hoveredCandle ?? activeCandles[activeCandles.length - 1] ?? null;
 
   const toggleItems: { label: string; active: boolean; onToggle: () => void; color: string }[] = [
-    { label: 'Swings', active: showSwings, onToggle: () => setShowSwings((v) => !v), color: 'emerald' },
-    { label: 'BOS/MSS', active: showShifts, onToggle: () => setShowShifts((v) => !v), color: 'sky' },
-    { label: 'BSL/SSL', active: showLiquidity, onToggle: () => setShowLiquidity((v) => !v), color: 'rose' },
-    { label: 'Sweeps', active: showSweeps, onToggle: () => setShowSweeps((v) => !v), color: 'amber' },
-    { label: 'FVGs', active: showFvgs, onToggle: () => setShowFvgs((v) => !v), color: 'teal' },
-    { label: 'Order Blocks', active: showOrderBlocks, onToggle: () => setShowOrderBlocks((v) => !v), color: 'cyan' },
-    { label: 'Prem/Disc', active: showPremDisc, onToggle: () => setShowPremDisc((v) => !v), color: 'rose' },
-    { label: 'Fib OTE', active: showFibOte, onToggle: () => setShowFibOte((v) => !v), color: 'sky' },
-    { label: 'Entry/SL/TP', active: showTradeLines, onToggle: () => setShowTradeLines((v) => !v), color: 'fuchsia' },
-    { label: 'EMA9', active: showEma9, onToggle: () => setShowEma9((v) => !v), color: 'sky' },
-    { label: 'EMA21', active: showEma21, onToggle: () => setShowEma21((v) => !v), color: 'amber' },
-    { label: 'EMA50', active: showEma50, onToggle: () => setShowEma50((v) => !v), color: 'violet' },
-    { label: 'S/R & Barrier', active: showLevels, onToggle: () => setShowLevels((v) => !v), color: 'emerald' },
+    { label: 'Swings', active: showSwings, onToggle: () => toggleOverlay('swings'), color: 'emerald' },
+    { label: 'BOS/MSS', active: showShifts, onToggle: () => toggleOverlay('shifts'), color: 'sky' },
+    { label: 'BSL/SSL', active: showLiquidity, onToggle: () => toggleOverlay('liquidity'), color: 'rose' },
+    { label: 'Sweeps', active: showSweeps, onToggle: () => toggleOverlay('sweeps'), color: 'amber' },
+    { label: 'FVGs', active: showFvgs, onToggle: () => toggleOverlay('fvgs'), color: 'teal' },
+    { label: 'Order Blocks', active: showOrderBlocks, onToggle: () => toggleOverlay('orderBlocks'), color: 'cyan' },
+    { label: 'Prem/Disc', active: showPremDisc, onToggle: () => toggleOverlay('premDisc'), color: 'rose' },
+    { label: 'Fib OTE', active: showFibOte, onToggle: () => toggleOverlay('fibOte'), color: 'sky' },
+    { label: 'Entry/SL/TP', active: showTradeLines, onToggle: () => toggleOverlay('tradeLines'), color: 'fuchsia' },
+    { label: 'EMA9', active: showEma9, onToggle: () => toggleOverlay('ema9'), color: 'sky' },
+    { label: 'EMA21', active: showEma21, onToggle: () => toggleOverlay('ema21'), color: 'amber' },
+    { label: 'EMA50', active: showEma50, onToggle: () => toggleOverlay('ema50'), color: 'violet' },
+    { label: 'S/R & Barrier', active: showLevels, onToggle: () => toggleOverlay('levels'), color: 'emerald' },
   ];
+
+  const anyOverlayActive = toggleItems.some((item) => item.active);
 
   return (
     <div className="rounded-xl border border-slate-800 bg-[#09101D] overflow-hidden">
@@ -590,8 +647,17 @@ export function CandlestickChart({
         </span>
       </div>
 
-      {/* Individual Chart Overlay Toggles */}
+      {/* Individual Chart Overlay Toggles (All OFF by default) */}
       <div className="flex items-center gap-1.5 px-3 py-2 border-b border-slate-800/70 bg-[#0A111E] overflow-x-auto">
+        {anyOverlayActive && (
+          <button
+            type="button"
+            onClick={clearAllOverlays}
+            className="min-h-[32px] px-2.5 text-[11px] font-mono rounded border border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 transition-colors whitespace-nowrap shrink-0"
+          >
+            All Off
+          </button>
+        )}
         {toggleItems.map((item) => (
           <button
             key={item.label}

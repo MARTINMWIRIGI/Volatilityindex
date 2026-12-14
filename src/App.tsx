@@ -30,6 +30,7 @@ import {
   evaluateAlertTriggers,
   formatIctAlertMessage,
   playAlertChime,
+  requestBrowserNotificationPermission,
   triggerDeviceVibration,
 } from './services/alertManager';
 import { DerivMarketFeed, type DerivFeedState } from './services/derivFeed';
@@ -94,7 +95,11 @@ export default function App() {
   const [alertHistory, setAlertHistory] = useState<AlertEventRecord[]>(() =>
     loadAlertHistory(),
   );
-  const [activeToast, setActiveToast] = useState<AlertEventRecord | null>(null);
+  const [activePushStack, setActivePushStack] = useState<AlertEventRecord[]>([]);
+  const [notifPerm, setNotifPerm] = useState<string>(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+    return Notification.permission;
+  });
   const [frozenOteAnchor, setFrozenOteAnchor] = useState<FibonacciOteSetup | null>(null);
 
   const feedRef = useRef<DerivMarketFeed | null>(null);
@@ -199,12 +204,14 @@ export default function App() {
     saveAlertHistory(alertHistory);
   }, [alertHistory]);
 
-  // Auto-dismiss toast after 7 seconds
+  // Auto-dismiss top push notifications after 9 seconds
   useEffect(() => {
-    if (!activeToast) return;
-    const t = window.setTimeout(() => setActiveToast(null), 7000);
+    if (activePushStack.length === 0) return;
+    const t = window.setTimeout(() => {
+      setActivePushStack((prev) => prev.slice(0, -1));
+    }, 9000);
     return () => window.clearTimeout(t);
-  }, [activeToast]);
+  }, [activePushStack]);
 
   // Performance statistics computed strictly from recorded journal entries
   const stats = useMemo(
@@ -418,7 +425,7 @@ export default function App() {
 
     if (triggered.length > 0) {
       setAlertHistory((prev) => [...triggered, ...prev].slice(0, 150));
-      setActiveToast(triggered[0]);
+      setActivePushStack((prev) => [...triggered, ...prev].slice(0, 2));
 
       if (alertConfig.soundEnabled) playAlertChime();
       if (alertConfig.vibrationEnabled) triggerDeviceVibration();
@@ -539,15 +546,22 @@ export default function App() {
   const handleEmitTestAlert = () => {
     const now = Date.now();
     const price = livePrice ?? 1800.0;
+    const htfBasis = `${mtf.htfBias} Higher-Timeframe Basis`;
+    const ltfTrig = `1m/5m ${mtfSignal.decision} @ ${price.toFixed(2)}`;
     const testRecord: AlertEventRecord = {
       id: `test-${now}`,
       dedupKey: `test-${now}`,
       triggerType: 'ENTRY_CONFIRMATION',
-      title: 'VOLATILITY 100 (1s) — TEST ALERT',
+      category: 'LTF_ENTRY',
+      title: `LTF ENTRY ALERT (${mtfSignal.decision})`,
+      htfBasisSummary: htfBasis,
+      ltfTriggerSummary: ltfTrig,
       message: formatIctAlertMessage({
         bias: mtf.htfBias,
         direction: mtfSignal.decision,
         confluenceScore: mtfSignal.confluenceScore,
+        htfBasisText: htfBasis,
+        ltfTriggerText: ltfTrig,
         entryZoneText: mtfSignal.entryZone
           ? `${mtfSignal.entryZone.low.toFixed(2)}–${mtfSignal.entryZone.high.toFixed(2)}`
           : price.toFixed(2),
@@ -565,9 +579,17 @@ export default function App() {
       acknowledged: false,
     };
     setAlertHistory((prev) => [testRecord, ...prev].slice(0, 150));
-    setActiveToast(testRecord);
+    setActivePushStack((prev) => [testRecord, ...prev].slice(0, 2));
     if (alertConfig.browserNotificationsEnabled) {
       void dispatchSystemNotification(testRecord, alertConfig.serviceWorkerRelayEnabled);
+    }
+  };
+
+  const handleEnableOsPush = async () => {
+    const res = await requestBrowserNotificationPermission();
+    setNotifPerm(res);
+    if (res === 'granted') {
+      setAlertConfig((prev) => ({ ...prev, browserNotificationsEnabled: true }));
     }
   };
 
@@ -609,26 +631,108 @@ export default function App() {
         </div>
       )}
 
-      {/* In-App Dismissible Alert Toast */}
-      {activeToast && (
-        <div className="fixed bottom-4 right-4 z-40 max-w-sm w-[calc(100%-2rem)] rounded-xl border border-sky-500/50 bg-[#0C1322] shadow-2xl p-3.5 text-xs space-y-1.5">
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-1.5 font-mono font-bold text-sky-300">
-              <BellRing className="w-4 h-4 shrink-0" />
-              <span>{activeToast.title}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setActiveToast(null)}
-              aria-label="Dismiss alert notification"
-              className="text-slate-400 hover:text-slate-100 p-0.5"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <pre className="font-mono text-[11px] text-slate-300 whitespace-pre-wrap leading-snug">
-            {activeToast.message}
-          </pre>
+      {/* Top Push Notification Stack (HTF Setup Basis & LTF Entries) */}
+      {activePushStack.length > 0 && (
+        <div
+          aria-live="polite"
+          className="fixed top-12 inset-x-0 z-50 flex flex-col items-center gap-2 px-2.5 sm:px-4 pt-2 pointer-events-none"
+        >
+          {activePushStack.map((item) => {
+            const isBull = item.direction === 'UP' || item.bias === 'BULLISH';
+            const isBear = item.direction === 'DOWN' || item.bias === 'BEARISH';
+            const accentBorder = isBull
+              ? 'border-emerald-500/50'
+              : isBear
+                ? 'border-rose-500/50'
+                : 'border-sky-500/50';
+            const accentText = isBull
+              ? 'text-emerald-400'
+              : isBear
+                ? 'text-rose-400'
+                : 'text-sky-300';
+            const categoryLabel =
+              item.category === 'LTF_ENTRY'
+                ? 'LTF Entry · HTF Basis'
+                : item.category === 'HTF_SETUP'
+                  ? 'HTF Setup Basis'
+                  : 'ICT Push Alert';
+
+            return (
+              <div
+                key={item.id}
+                className={`pointer-events-auto max-w-lg w-full rounded-xl border ${accentBorder} bg-[#09101D]/95 backdrop-blur-md shadow-2xl px-3.5 py-2.5 text-xs space-y-1.5`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-1.5 text-[11px] font-mono text-slate-400">
+                      <BellRing className={`w-3.5 h-3.5 shrink-0 ${accentText}`} />
+                      <span className={`font-semibold ${accentText}`}>{categoryLabel}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="uppercase">{item.timeframe}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>Score {item.confluenceScore}/100</span>
+                    </div>
+                    <div className="font-semibold text-slate-100 truncate">{item.title}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setActivePushStack((prev) => prev.filter((x) => x.id !== item.id))
+                    }
+                    aria-label="Dismiss notification"
+                    className="h-7 w-7 flex items-center justify-center rounded-md text-slate-400 hover:text-slate-100 hover:bg-slate-800 shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {(item.htfBasisSummary || item.ltfTriggerSummary) && (
+                  <div className="text-[11px] font-mono text-slate-300 space-y-0.5">
+                    {item.htfBasisSummary && <div>HTF Basis: {item.htfBasisSummary}</div>}
+                    {item.ltfTriggerSummary && <div>LTF Entry: {item.ltfTriggerSummary}</div>}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab(item.category === 'LTF_ENTRY' ? 'signals' : 'mtf');
+                        setActivePushStack((prev) => prev.filter((x) => x.id !== item.id));
+                      }}
+                      className="text-sky-300 hover:text-sky-200 font-medium"
+                    >
+                      Open Setup
+                    </button>
+                    <span className="text-slate-700" aria-hidden="true">
+                      ·
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('alerts');
+                        setActivePushStack((prev) => prev.filter((x) => x.id !== item.id));
+                      }}
+                      className="text-slate-400 hover:text-slate-200"
+                    >
+                      Alert Log
+                    </button>
+                  </div>
+
+                  {notifPerm === 'default' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleEnableOsPush()}
+                      className="text-amber-300 hover:text-amber-200 font-medium"
+                    >
+                      Enable OS Push
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
 

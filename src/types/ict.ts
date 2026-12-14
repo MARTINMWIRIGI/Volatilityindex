@@ -429,8 +429,11 @@ export interface AlertEventRecord {
   id: string;
   dedupKey: string;
   triggerType: AlertTriggerType;
+  category?: 'LTF_ENTRY' | 'HTF_SETUP' | 'ICT_EVENT';
   title: string;
   message: string;
+  htfBasisSummary?: string;
+  ltfTriggerSummary?: string;
   bias: HtfBias;
   direction: 'UP' | 'DOWN' | 'NEUTRAL';
   confluenceScore: number;
