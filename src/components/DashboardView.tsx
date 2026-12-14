@@ -1,4 +1,5 @@
 import { AlertTriangle, ArrowDownRight, ArrowUpRight, Clock, ShieldAlert } from 'lucide-react';
+import type { IctAnalysisSnapshot, IctSignalEvaluation } from '../types/ict';
 import type {
   ChartInterval,
   ConnectionStatus,
@@ -12,6 +13,7 @@ import type {
 } from '../types/trading';
 import { formatEpochTime, formatPrice } from '../utils/format';
 import { CandlestickChart } from './CandlestickChart';
+import { IctSignalCard } from './IctSignalCard';
 
 interface DashboardViewProps {
   status: ConnectionStatus;
@@ -28,11 +30,14 @@ interface DashboardViewProps {
   indicators: IndicatorSnapshot;
   priceAction: PriceActionAnalysis;
   signal: SignalEvaluation;
+  ict: IctAnalysisSnapshot;
+  ictSignal: IctSignalEvaluation;
   turboConfig: TurboConfig;
   isCooldownActive: boolean;
   cooldownReason: string | null;
   onOpenTurboSetup: () => void;
   onLogTradeFromSignal: () => void;
+  onOpenAnalysis: () => void;
 }
 
 export function DashboardView({
@@ -50,11 +55,14 @@ export function DashboardView({
   indicators,
   priceAction,
   signal,
+  ict,
+  ictSignal,
   turboConfig,
   isCooldownActive,
   cooldownReason,
   onOpenTurboSetup,
   onLogTradeFromSignal,
+  onOpenAnalysis,
 }: DashboardViewProps) {
   const livePrice = latestTick?.quote ?? null;
   const tickDelta =
@@ -117,7 +125,15 @@ export function DashboardView({
         </div>
       )}
 
-      {/* Top Row: Live Price Anchor + Prominent Turbo Signal Engine Result */}
+      {/* Prominent ICT Multi-Timeframe Entry Signal Card */}
+      <IctSignalCard
+        ict={ict}
+        ictSignal={ictSignal}
+        onOpenAnalysis={onOpenAnalysis}
+        onOpenTurboSetup={onOpenTurboSetup}
+      />
+
+      {/* Top Row: Live Price Anchor + Classic 1m Turbo Indicator Signal */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
         {/* Live Price & Structure Summary */}
         <section className="lg:col-span-5 rounded-xl border border-slate-800 bg-[#0C1322] p-4 flex flex-col justify-between gap-4">
@@ -223,7 +239,7 @@ export function DashboardView({
           </div>
         </section>
 
-        {/* Prominent Turbo Signal Engine Output */}
+        {/* Classic 1m Indicator Signal Card */}
         <section className={`lg:col-span-7 rounded-xl border ${decisionStyles.border} bg-[#0C1322] p-4 flex flex-col justify-between gap-4`}>
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -232,7 +248,7 @@ export function DashboardView({
               </div>
               <div>
                 <div className="text-xs text-slate-400">
-                  1m Turbo Signal Decision · {signal.alignedCount}/{signal.totalRules} rules aligned
+                  Classic 1m Indicator Check · {signal.alignedCount}/{signal.totalRules} rules aligned
                 </div>
                 <div className="flex items-baseline gap-3">
                   <span className={`text-2xl sm:text-3xl font-bold tracking-tight ${decisionStyles.text}`}>
@@ -311,7 +327,7 @@ export function DashboardView({
         </section>
       </div>
 
-      {/* Candlestick Chart */}
+      {/* Candlestick Chart with ICT Markers & Zones */}
       <CandlestickChart
         candles1m={candles1m}
         candles5m={candles5m}
@@ -322,6 +338,8 @@ export function DashboardView({
         nearestResistance={priceAction.nearestResistance}
         barrierPrice={signal.barrierEvaluation.relevantBarrierPrice}
         barrierDirection={turboConfig.direction}
+        ict={ict}
+        ictSignal={ictSignal}
       />
 
       {/* Technical Indicator Strip (EMA 9, 21, 50, RSI 14, MACD, ATR) */}

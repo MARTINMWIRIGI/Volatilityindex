@@ -1,3 +1,4 @@
+import type { IctAnalysisSnapshot, IctSignalEvaluation } from '../types/ict';
 import type {
   ChartInterval,
   OhlcCandle,
@@ -17,6 +18,8 @@ interface LiveChartViewProps {
   onChartIntervalChange: (interval: ChartInterval) => void;
   priceAction: PriceActionAnalysis;
   signal: SignalEvaluation;
+  ict: IctAnalysisSnapshot;
+  ictSignal: IctSignalEvaluation;
   turboConfig: TurboConfig;
   recentTicks: TickData[];
 }
@@ -29,6 +32,8 @@ export function LiveChartView({
   onChartIntervalChange,
   priceAction,
   signal,
+  ict,
+  ictSignal,
   turboConfig,
   recentTicks,
 }: LiveChartViewProps) {
@@ -44,7 +49,7 @@ export function LiveChartView({
             Live Candlestick Terminal
           </h1>
           <p className="text-xs text-slate-400">
-            300-bar historical buffer updated every second from live Deriv ticks.
+            300-bar historical buffer updated every second from live Deriv ticks, with ICT markers and liquidity levels.
           </p>
         </div>
         <div className="flex items-center gap-4 text-xs font-mono tabular-nums text-slate-300">
@@ -70,23 +75,27 @@ export function LiveChartView({
         nearestResistance={priceAction.nearestResistance}
         barrierPrice={signal.barrierEvaluation.relevantBarrierPrice}
         barrierDirection={turboConfig.direction}
+        ict={ict}
+        ictSignal={ictSignal}
         heightClass="h-[420px] sm:h-[520px]"
       />
 
       {/* Level Summary + Live Tick Tape */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <div className="lg:col-span-5 rounded-xl border border-slate-800 bg-[#0C1322] p-4 space-y-3">
-          <h2 className="text-sm font-semibold text-slate-100">Active Chart Levels</h2>
+          <h2 className="text-sm font-semibold text-slate-100">Active Chart & ICT Levels</h2>
           <div className="divide-y divide-slate-800/80 text-xs font-mono tabular-nums">
             <div className="py-2 flex items-center justify-between">
-              <span className="text-slate-400 font-sans">Nearest Resistance</span>
+              <span className="text-slate-400 font-sans">Buy-Side Liquidity (BSL)</span>
               <span className="text-rose-400 font-semibold">
-                {formatPrice(priceAction.nearestResistance)}
+                {formatPrice(ict.bslLevels[0] ?? priceAction.nearestResistance)}
               </span>
             </div>
             <div className="py-2 flex items-center justify-between">
-              <span className="text-slate-400 font-sans">Recent Swing High</span>
-              <span className="text-slate-200">{formatPrice(priceAction.recentSwingHigh)}</span>
+              <span className="text-slate-400 font-sans">Sell-Side Liquidity (SSL)</span>
+              <span className="text-emerald-400 font-semibold">
+                {formatPrice(ict.sslLevels[0] ?? priceAction.nearestSupport)}
+              </span>
             </div>
             <div className="py-2 flex items-center justify-between">
               <span className="text-slate-400 font-sans">
@@ -97,13 +106,21 @@ export function LiveChartView({
               </span>
             </div>
             <div className="py-2 flex items-center justify-between">
-              <span className="text-slate-400 font-sans">Recent Swing Low</span>
-              <span className="text-slate-200">{formatPrice(priceAction.recentSwingLow)}</span>
+              <span className="text-slate-400 font-sans">Dealing Range EQ (50%)</span>
+              <span className="text-slate-200">
+                {formatPrice(ict.dealingRange?.equilibrium)}
+              </span>
             </div>
             <div className="py-2 flex items-center justify-between">
-              <span className="text-slate-400 font-sans">Nearest Support</span>
-              <span className="text-emerald-400 font-semibold">
-                {formatPrice(priceAction.nearestSupport)}
+              <span className="text-slate-400 font-sans">Prev 5m High / Low</span>
+              <span className="text-slate-200">
+                {formatPrice(ict.referenceLevels.prev5mHigh)} / {formatPrice(ict.referenceLevels.prev5mLow)}
+              </span>
+            </div>
+            <div className="py-2 flex items-center justify-between">
+              <span className="text-slate-400 font-sans">Prev 15m High / Low</span>
+              <span className="text-slate-200">
+                {formatPrice(ict.referenceLevels.prev15mHigh)} / {formatPrice(ict.referenceLevels.prev15mLow)}
               </span>
             </div>
           </div>
@@ -168,6 +185,47 @@ export function LiveChartView({
           )}
         </div>
       </div>
+
+      {/* Detected ICT Chart Markers Legend & Explanations */}
+      <section className="rounded-xl border border-slate-800 bg-[#0C1322] p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-slate-100">
+            Detected ICT Chart Markers & Explanations
+          </h2>
+          <span className="text-xs text-slate-400">
+            Confirmed on closed candles only (no look-ahead)
+          </span>
+        </div>
+        {ict.chartMarkers.length === 0 ? (
+          <p className="text-xs text-slate-500 py-4 text-center">
+            No confirmed ICT markers yet in the loaded window.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
+            {ict.chartMarkers
+              .slice()
+              .reverse()
+              .slice(0, 10)
+              .map((m) => (
+                <div
+                  key={m.id}
+                  className="rounded-lg bg-[#09101D] border border-slate-800 px-3 py-2 flex items-start justify-between gap-3"
+                >
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="font-mono font-semibold" style={{ color: m.color }}>
+                      {m.text} · {m.category}
+                    </div>
+                    <p className="text-slate-300 leading-snug">{m.explanation}</p>
+                  </div>
+                  <div className="text-right font-mono tabular-nums text-slate-400 shrink-0">
+                    <div>{formatPrice(m.price)}</div>
+                    <div>{formatEpochTime(m.epoch)}</div>
+                  </div>
+                </div>
+              ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

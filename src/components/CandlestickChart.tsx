@@ -6,12 +6,16 @@ import {
   LineSeries,
   LineStyle,
   createChart,
+  createSeriesMarkers,
   type IChartApi,
   type IPriceLine,
   type ISeriesApi,
+  type ISeriesMarkersPluginApi,
+  type SeriesMarker,
   type UTCTimestamp,
 } from 'lightweight-charts';
 import { calculateEMA } from '../engine/indicators';
+import type { IctAnalysisSnapshot, IctSignalEvaluation } from '../types/ict';
 import type { ChartInterval, OhlcCandle } from '../types/trading';
 import { formatPrice } from '../utils/format';
 
@@ -25,6 +29,8 @@ interface CandlestickChartProps {
   nearestResistance: number | null;
   barrierPrice: number | null;
   barrierDirection: 'UP' | 'DOWN';
+  ict?: IctAnalysisSnapshot;
+  ictSignal?: IctSignalEvaluation;
   heightClass?: string;
 }
 
@@ -38,11 +44,14 @@ export function CandlestickChart({
   nearestResistance,
   barrierPrice,
   barrierDirection,
+  ict,
+  ictSignal,
   heightClass = 'h-[340px] sm:h-[420px]',
 }: CandlestickChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+  const markersPluginRef = useRef<ISeriesMarkersPluginApi<UTCTimestamp> | null>(null);
   const ema9SeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const ema21SeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const ema50SeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
@@ -54,6 +63,8 @@ export function CandlestickChart({
   const [showEma21, setShowEma21] = useState(true);
   const [showEma50, setShowEma50] = useState(true);
   const [showLevels, setShowLevels] = useState(true);
+  const [showIctMarkers, setShowIctMarkers] = useState(true);
+  const [showIctZones, setShowIctZones] = useState(true);
   const [hoveredCandle, setHoveredCandle] = useState<OhlcCandle | null>(null);
 
   const activeCandles = useMemo(() => {
@@ -89,12 +100,22 @@ export function CandlestickChart({
       },
       crosshair: {
         mode: CrosshairMode.Normal,
-        vertLine: { color: '#38BDF8', width: 1, style: LineStyle.Dashed, labelBackgroundColor: '#0F172A' },
-        horzLine: { color: '#38BDF8', width: 1, style: LineStyle.Dashed, labelBackgroundColor: '#0F172A' },
+        vertLine: {
+          color: '#38BDF8',
+          width: 1,
+          style: LineStyle.Dashed,
+          labelBackgroundColor: '#0F172A',
+        },
+        horzLine: {
+          color: '#38BDF8',
+          width: 1,
+          style: LineStyle.Dashed,
+          labelBackgroundColor: '#0F172A',
+        },
       },
       rightPriceScale: {
         borderColor: '#1E293B',
-        scaleMargins: { top: 0.12, bottom: 0.12 },
+        scaleMargins: { top: 0.14, bottom: 0.14 },
       },
       timeScale: {
         borderColor: '#1E293B',
@@ -115,6 +136,8 @@ export function CandlestickChart({
       wickDownColor: '#F43F5E',
       priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
     });
+
+    const markersPlugin = createSeriesMarkers<UTCTimestamp>(candleSeries as ISeriesApi<'Candlestick', UTCTimestamp>, []);
 
     const ema9Series = chart.addSeries(LineSeries, {
       color: '#38BDF8',
@@ -142,6 +165,7 @@ export function CandlestickChart({
 
     chartRef.current = chart;
     candleSeriesRef.current = candleSeries;
+    markersPluginRef.current = markersPlugin;
     ema9SeriesRef.current = ema9Series;
     ema21SeriesRef.current = ema21Series;
     ema50SeriesRef.current = ema50Series;
@@ -182,6 +206,7 @@ export function CandlestickChart({
       chart.remove();
       chartRef.current = null;
       candleSeriesRef.current = null;
+      markersPluginRef.current = null;
       ema9SeriesRef.current = null;
       ema21SeriesRef.current = null;
       ema50SeriesRef.current = null;
@@ -234,7 +259,43 @@ export function CandlestickChart({
     }
   }, [activeCandles, emaOverlays, showEma9, showEma21, showEma50, interval]);
 
-  // Update horizontal price lines (Support, Resistance, Turbo Barrier)
+  // Update ICT series markers (Swings, Sweeps, MSS/CHOCH, Displacement, FVG)
+  useEffect(() => {
+    const plugin = markersPluginRef.current;
+    if (!plugin) return;
+
+    if (!showIctMarkers || !ict || activeCandles.length === 0) {
+      plugin.setMarkers([]);
+      return;
+    }
+
+    const granSec = interval === '15m' ? 900 : interval === '5m' ? 300 : 60;
+    const validEpochs = new Set(activeCandles.map((c) => c.epoch));
+
+    const snapped: SeriesMarker<UTCTimestamp>[] = [];
+    const dedup = new Set<string>();
+
+    for (const m of ict.chartMarkers) {
+      const bucket = Math.floor(m.epoch / granSec) * granSec;
+      if (!validEpochs.has(bucket)) continue;
+      const key = `${bucket}-${m.text}-${m.position}`;
+      if (dedup.has(key)) continue;
+      dedup.add(key);
+
+      snapped.push({
+        time: bucket as UTCTimestamp,
+        position: m.position,
+        shape: m.shape,
+        color: m.color,
+        text: m.text,
+      });
+    }
+
+    snapped.sort((a, b) => Number(a.time) - Number(b.time));
+    plugin.setMarkers(snapped);
+  }, [ict, showIctMarkers, interval, activeCandles]);
+
+  // Update horizontal price lines (S/R, Barrier, ICT BSL/SSL, EQH/EQL, Dealing Range, EQ 50%, FVG bounds, Invalidation)
   useEffect(() => {
     const candleSeries = candleSeriesRef.current;
     if (!candleSeries) return;
@@ -248,47 +309,167 @@ export function CandlestickChart({
     }
     priceLinesRef.current = [];
 
-    if (!showLevels) return;
+    if (showLevels) {
+      if (nearestResistance !== null) {
+        priceLinesRef.current.push(
+          candleSeries.createPriceLine({
+            price: nearestResistance,
+            color: '#FB7185',
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: 'RES',
+          }),
+        );
+      }
 
-    if (nearestResistance !== null) {
-      priceLinesRef.current.push(
-        candleSeries.createPriceLine({
-          price: nearestResistance,
-          color: '#FB7185',
-          lineWidth: 1,
-          lineStyle: LineStyle.Dashed,
-          axisLabelVisible: true,
-          title: 'RES',
-        }),
-      );
+      if (nearestSupport !== null) {
+        priceLinesRef.current.push(
+          candleSeries.createPriceLine({
+            price: nearestSupport,
+            color: '#34D399',
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: 'SUP',
+          }),
+        );
+      }
+
+      if (barrierPrice !== null && barrierPrice > 0) {
+        priceLinesRef.current.push(
+          candleSeries.createPriceLine({
+            price: barrierPrice,
+            color: '#F59E0B',
+            lineWidth: 2,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: true,
+            title: barrierDirection === 'UP' ? 'L-BARRIER' : 'U-BARRIER',
+          }),
+        );
+      }
     }
 
-    if (nearestSupport !== null) {
-      priceLinesRef.current.push(
-        candleSeries.createPriceLine({
-          price: nearestSupport,
-          color: '#34D399',
-          lineWidth: 1,
-          lineStyle: LineStyle.Dashed,
-          axisLabelVisible: true,
-          title: 'SUP',
-        }),
-      );
-    }
+    if (showIctZones && ict) {
+      if (ict.bslLevels[0] !== undefined) {
+        priceLinesRef.current.push(
+          candleSeries.createPriceLine({
+            price: ict.bslLevels[0],
+            color: '#F43F5E',
+            lineWidth: 1,
+            lineStyle: LineStyle.LargeDashed,
+            axisLabelVisible: true,
+            title: 'BSL',
+          }),
+        );
+      }
 
-    if (barrierPrice !== null && barrierPrice > 0) {
-      priceLinesRef.current.push(
-        candleSeries.createPriceLine({
-          price: barrierPrice,
-          color: '#F59E0B',
-          lineWidth: 2,
-          lineStyle: LineStyle.Dotted,
-          axisLabelVisible: true,
-          title: barrierDirection === 'UP' ? 'L-BARRIER' : 'U-BARRIER',
-        }),
-      );
+      if (ict.sslLevels[0] !== undefined) {
+        priceLinesRef.current.push(
+          candleSeries.createPriceLine({
+            price: ict.sslLevels[0],
+            color: '#10B981',
+            lineWidth: 1,
+            lineStyle: LineStyle.LargeDashed,
+            axisLabelVisible: true,
+            title: 'SSL',
+          }),
+        );
+      }
+
+      const eqh = ict.equalLevels.find((e) => e.type === 'EQH' && !e.swept);
+      if (eqh) {
+        priceLinesRef.current.push(
+          candleSeries.createPriceLine({
+            price: eqh.price,
+            color: '#FB923C',
+            lineWidth: 1,
+            lineStyle: LineStyle.SparseDotted,
+            axisLabelVisible: true,
+            title: 'EQH',
+          }),
+        );
+      }
+
+      const eql = ict.equalLevels.find((e) => e.type === 'EQL' && !e.swept);
+      if (eql) {
+        priceLinesRef.current.push(
+          candleSeries.createPriceLine({
+            price: eql.price,
+            color: '#2DD4BF',
+            lineWidth: 1,
+            lineStyle: LineStyle.SparseDotted,
+            axisLabelVisible: true,
+            title: 'EQL',
+          }),
+        );
+      }
+
+      if (ict.dealingRange) {
+        priceLinesRef.current.push(
+          candleSeries.createPriceLine({
+            price: ict.dealingRange.equilibrium,
+            color: '#94A3B8',
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: true,
+            title: 'EQ 50%',
+          }),
+        );
+      }
+
+      const fvgToShow =
+        ictSignal?.activeFvg ??
+        ict.activeBullishFvgs[ict.activeBullishFvgs.length - 1] ??
+        ict.activeBearishFvgs[ict.activeBearishFvgs.length - 1];
+
+      if (fvgToShow) {
+        const fvgColor = fvgToShow.direction === 'BULLISH' ? '#2DD4BF' : '#FB923C';
+        priceLinesRef.current.push(
+          candleSeries.createPriceLine({
+            price: fvgToShow.high,
+            color: fvgColor,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: fvgToShow.direction === 'BULLISH' ? 'FVG+' : 'FVG-',
+          }),
+        );
+        priceLinesRef.current.push(
+          candleSeries.createPriceLine({
+            price: fvgToShow.low,
+            color: fvgColor,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: false,
+            title: '',
+          }),
+        );
+      }
+
+      if (ictSignal?.invalidationLevel !== null && ictSignal?.invalidationLevel !== undefined) {
+        priceLinesRef.current.push(
+          candleSeries.createPriceLine({
+            price: ictSignal.invalidationLevel,
+            color: '#E879F9',
+            lineWidth: 1,
+            lineStyle: LineStyle.SparseDotted,
+            axisLabelVisible: true,
+            title: 'ICT INV',
+          }),
+        );
+      }
     }
-  }, [nearestSupport, nearestResistance, barrierPrice, barrierDirection, showLevels]);
+  }, [
+    nearestSupport,
+    nearestResistance,
+    barrierPrice,
+    barrierDirection,
+    showLevels,
+    showIctZones,
+    ict,
+    ictSignal,
+  ]);
 
   const displayBar = hoveredCandle ?? activeCandles[activeCandles.length - 1] ?? null;
 
@@ -359,6 +540,32 @@ export function CandlestickChart({
           >
             S/R & Barrier
           </button>
+          {ict && (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowIctMarkers((v) => !v)}
+                className={`min-h-[36px] px-2.5 text-xs font-mono rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+                  showIctMarkers
+                    ? 'border-teal-500/40 bg-teal-500/10 text-teal-300'
+                    : 'border-slate-800 text-slate-500 hover:text-slate-300'
+                }`}
+              >
+                ICT Markers
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowIctZones((v) => !v)}
+                className={`min-h-[36px] px-2.5 text-xs font-mono rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+                  showIctZones
+                    ? 'border-fuchsia-500/40 bg-fuchsia-500/10 text-fuchsia-300'
+                    : 'border-slate-800 text-slate-500 hover:text-slate-300'
+                }`}
+              >
+                ICT Zones
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -393,7 +600,7 @@ export function CandlestickChart({
           <span className="text-slate-500">Loading candle history...</span>
         )}
         <span className="text-[11px] text-slate-500">
-          Primary Signal Engine: 1m · Viewing: {interval}
+          Primary Signal Engine: 1m · HTF: 5m & 15m · Viewing: {interval}
         </span>
       </div>
 

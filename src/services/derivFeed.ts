@@ -52,7 +52,7 @@ const STALE_THRESHOLD_MS = 5000;
 const DEAD_SOCKET_MS = 14000;
 const HEARTBEAT_INTERVAL_MS = 22000;
 
-function mergeTickIntoCandles(
+export function mergeTickIntoCandles(
   candles: OhlcCandle[],
   tickEpoch: number,
   quote: number,

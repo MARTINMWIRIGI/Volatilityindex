@@ -7,10 +7,12 @@ import { DesktopSidebar, MobileBottomNav } from './components/Navigation';
 import { TerminalHeader } from './components/TerminalHeader';
 import { TradeJournalView } from './components/TradeJournalView';
 import { TurboSetupView } from './components/TurboSetupView';
+import { analyzeIctMarket, evaluateIctEntryDecision } from './engine/ictEngine';
 import { computeIndicatorSnapshot } from './engine/indicators';
 import { analyzePriceAction } from './engine/priceAction';
 import { computeBarrierEvaluation, evaluateTurboSignal } from './engine/signalEngine';
 import { DerivMarketFeed, type DerivFeedState } from './services/derivFeed';
+import type { IctConfig, IctRecordedSignal, PaperTradeOutcome } from './types/ict';
 import type {
   ChartInterval,
   NavTab,
@@ -21,9 +23,13 @@ import type {
 } from './types/trading';
 import {
   computePerformanceStats,
+  loadIctConfig,
+  loadIctHistory,
   loadRiskConfig,
   loadTradeJournal,
   loadTurboConfig,
+  saveIctConfig,
+  saveIctHistory,
   saveRiskConfig,
   saveTradeJournal,
   saveTurboConfig,
@@ -46,8 +52,13 @@ export default function App() {
   const [journalEntries, setJournalEntries] = useState<TradeJournalEntry[]>(() =>
     loadTradeJournal(),
   );
+  const [ictConfig, setIctConfig] = useState<IctConfig>(() => loadIctConfig());
+  const [recordedSignals, setRecordedSignals] = useState<IctRecordedSignal[]>(() =>
+    loadIctHistory(),
+  );
 
   const feedRef = useRef<DerivMarketFeed | null>(null);
+  const lastRecordedSigKeyRef = useRef<string>('');
   const [feedState, setFeedState] = useState<DerivFeedState>({
     status: 'CONNECTING',
     isStale: false,
@@ -92,7 +103,7 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, []);
 
-  // Persist user settings and journal
+  // Persist user settings, journal, ICT config & ICT history
   useEffect(() => {
     saveTurboConfig(turboConfig);
   }, [turboConfig]);
@@ -104,6 +115,14 @@ export default function App() {
   useEffect(() => {
     saveTradeJournal(journalEntries);
   }, [journalEntries]);
+
+  useEffect(() => {
+    saveIctConfig(ictConfig);
+  }, [ictConfig]);
+
+  useEffect(() => {
+    saveIctHistory(recordedSignals);
+  }, [recordedSignals]);
 
   // Performance statistics computed strictly from recorded journal entries
   const stats = useMemo(
@@ -182,6 +201,131 @@ export default function App() {
     ],
   );
 
+  // ICT Multi-Timeframe Analysis & Entry Decision Engine
+  const ict = useMemo(
+    () =>
+      analyzeIctMarket({
+        candles1m: feedState.candles1m,
+        candles5m: feedState.candles5m,
+        candles15m: feedState.candles15m,
+        livePrice,
+        config: ictConfig,
+        hasFormingTail: true,
+      }),
+    [feedState.candles1m, feedState.candles5m, feedState.candles15m, livePrice, ictConfig],
+  );
+
+  const ictSignal = useMemo(
+    () =>
+      evaluateIctEntryDecision({
+        connectionStatus: feedState.status,
+        isStale: feedState.isStale,
+        candles1m: feedState.candles1m,
+        livePrice,
+        indicators,
+        ict,
+        ictConfig,
+        turboConfig,
+        isCooldownActive,
+        todayTrades: stats.todayTrades,
+        maxDailyTrades: riskConfig.maxDailyTrades,
+        consecutiveLosses: stats.consecutiveLosses,
+        maxConsecutiveLosses: riskConfig.maxConsecutiveLosses,
+        recentAdverseExcursionUp: priceAction.adverseExcursion.upDurationMax,
+        recentAdverseExcursionDown: priceAction.adverseExcursion.downDurationMax,
+        hasFormingTail: true,
+      }),
+    [
+      feedState.status,
+      feedState.isStale,
+      feedState.candles1m,
+      livePrice,
+      indicators,
+      ict,
+      ictConfig,
+      turboConfig,
+      isCooldownActive,
+      stats.todayTrades,
+      riskConfig.maxDailyTrades,
+      stats.consecutiveLosses,
+      riskConfig.maxConsecutiveLosses,
+      priceAction.adverseExcursion.upDurationMax,
+      priceAction.adverseExcursion.downDurationMax,
+    ],
+  );
+
+  // Record every meaningful ICT signal state (including WAIT transitions) with candle context
+  useEffect(() => {
+    if (!ictSignal.signalCandleEpoch || ictSignal.marketPrice === null) return;
+    if (feedState.candles1m.length < 30) return;
+
+    const sigKey = `${ictSignal.signalCandleEpoch}-${ictSignal.decision}-${ictSignal.setupDirection}-${ictSignal.missingConditionReason}`;
+    if (lastRecordedSigKeyRef.current === sigKey) return;
+
+    // For WAIT, only record when a new candle closes with a changed reason or first candle
+    const prevTop = recordedSignals[0];
+    if (
+      ictSignal.decision === 'WAIT / NO TRADE' &&
+      prevTop &&
+      prevTop.decision === 'WAIT / NO TRADE' &&
+      prevTop.missingConditionReason === ictSignal.missingConditionReason &&
+      ictSignal.signalCandleEpoch - prevTop.candleEpoch < 300
+    ) {
+      lastRecordedSigKeyRef.current = sigKey;
+      return;
+    }
+
+    lastRecordedSigKeyRef.current = sigKey;
+
+    const record: IctRecordedSignal = {
+      id: `ict-${ictSignal.signalCandleEpoch}-${Date.now()}`,
+      recordedAtMs: Date.now(),
+      candleEpoch: ictSignal.signalCandleEpoch,
+      decision: ictSignal.decision,
+      setupDirection: ictSignal.setupDirection,
+      marketPrice: ictSignal.marketPrice,
+      proposedEntryZone: ictSignal.proposedEntryZone,
+      invalidationLevel: ictSignal.invalidationLevel,
+      liquidityTarget: ictSignal.liquidityTarget,
+      barrierPrice: ictSignal.barrierPrice,
+      barrierDistancePoints: ictSignal.barrierDistancePoints,
+      htfAlignment: ictSignal.htfAlignment,
+      volatilityRegime: indicators.volatilityRegime,
+      confluenceScore: ictSignal.confluenceScore,
+      missingConditionReason: ictSignal.missingConditionReason,
+      checklistSnapshot: ictSignal.checklist.map((c) => ({
+        label: c.label,
+        status: c.activeStatus,
+      })),
+      candleContext: feedState.candles1m.slice(-25),
+      paperOutcome: 'PENDING',
+      paperPnl: null,
+      paperNotes: '',
+    };
+
+    setRecordedSignals((prev) => [record, ...prev].slice(0, 150));
+  }, [ictSignal, feedState.candles1m, indicators.volatilityRegime, recordedSignals]);
+
+  const handleUpdatePaperOutcome = (
+    id: string,
+    outcome: PaperTradeOutcome,
+    paperPnl?: number | null,
+    paperNotes?: string,
+  ) => {
+    setRecordedSignals((prev) =>
+      prev.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              paperOutcome: outcome,
+              paperPnl: paperPnl !== undefined ? paperPnl : item.paperPnl,
+              paperNotes: paperNotes !== undefined ? paperNotes : item.paperNotes,
+            }
+          : item,
+      ),
+    );
+  };
+
   const barrierEval = useMemo(
     () =>
       computeBarrierEvaluation(
@@ -201,7 +345,6 @@ export default function App() {
     };
     setJournalEntries((prev) => [newEntry, ...prev]);
 
-    // Update current balance from realized P&L without ever altering stake size automatically
     setRiskConfig((prev) => ({
       ...prev,
       currentBalance: Number(Math.max(0, prev.currentBalance + entry.pnl).toFixed(2)),
@@ -250,11 +393,14 @@ export default function App() {
               indicators={indicators}
               priceAction={priceAction}
               signal={signal}
+              ict={ict}
+              ictSignal={ictSignal}
               turboConfig={turboConfig}
               isCooldownActive={isCooldownActive}
               cooldownReason={riskConfig.cooldownReason}
               onOpenTurboSetup={() => setActiveTab('turbo')}
               onLogTradeFromSignal={() => setActiveTab('journal')}
+              onOpenAnalysis={() => setActiveTab('analysis')}
             />
           )}
 
@@ -267,6 +413,8 @@ export default function App() {
               onChartIntervalChange={setChartInterval}
               priceAction={priceAction}
               signal={signal}
+              ict={ict}
+              ictSignal={ictSignal}
               turboConfig={turboConfig}
               recentTicks={recentTicks}
             />
@@ -278,6 +426,17 @@ export default function App() {
               indicators={indicators}
               priceAction={priceAction}
               signal={signal}
+              ict={ict}
+              ictSignal={ictSignal}
+              ictConfig={ictConfig}
+              onIctConfigChange={setIctConfig}
+              recordedSignals={recordedSignals}
+              onUpdatePaperOutcome={handleUpdatePaperOutcome}
+              onClearIctHistory={() => setRecordedSignals([])}
+              candles1m={feedState.candles1m}
+              candles5m={feedState.candles5m}
+              candles15m={feedState.candles15m}
+              turboConfig={turboConfig}
             />
           )}
 

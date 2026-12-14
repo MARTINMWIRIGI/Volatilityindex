@@ -1,8 +1,12 @@
+import { DEFAULT_ICT_CONFIG } from '../engine/ictEngine';
+import type { IctConfig, IctRecordedSignal } from '../types/ict';
 import type { PerformanceStats, RiskConfig, TradeJournalEntry, TurboConfig } from '../types/trading';
 
 const TURBO_CONFIG_KEY = 'v100_turbo_config_v1';
 const RISK_CONFIG_KEY = 'v100_risk_config_v1';
 const JOURNAL_KEY = 'v100_trade_journal_v1';
+const ICT_CONFIG_KEY = 'v100_ict_config_v1';
+const ICT_HISTORY_KEY = 'v100_ict_history_v1';
 
 export const DEFAULT_TURBO_CONFIG: TurboConfig = {
   stake: 0.5,
@@ -76,6 +80,43 @@ export function loadTradeJournal(): TradeJournalEntry[] {
 export function saveTradeJournal(entries: TradeJournalEntry[]): void {
   try {
     localStorage.setItem(JOURNAL_KEY, JSON.stringify(entries));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadIctConfig(): IctConfig {
+  try {
+    const raw = localStorage.getItem(ICT_CONFIG_KEY);
+    if (!raw) return DEFAULT_ICT_CONFIG;
+    return { ...DEFAULT_ICT_CONFIG, ...JSON.parse(raw) };
+  } catch {
+    return DEFAULT_ICT_CONFIG;
+  }
+}
+
+export function saveIctConfig(config: IctConfig): void {
+  try {
+    localStorage.setItem(ICT_CONFIG_KEY, JSON.stringify(config));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadIctHistory(): IctRecordedSignal[] {
+  try {
+    const raw = localStorage.getItem(ICT_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveIctHistory(records: IctRecordedSignal[]): void {
+  try {
+    localStorage.setItem(ICT_HISTORY_KEY, JSON.stringify(records.slice(0, 150)));
   } catch {
     // Ignore storage quota errors
   }
