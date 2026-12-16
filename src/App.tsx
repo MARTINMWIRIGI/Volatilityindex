@@ -35,6 +35,7 @@ import {
   triggerDeviceVibration,
 } from './services/alertManager';
 import { DerivMarketFeed, type DerivFeedState } from './services/derivFeed';
+import { getStoredCandles } from './services/supabaseMarketData';
 import type {
   AlertConfig,
   AlertEventRecord,
@@ -158,6 +159,41 @@ export default function App() {
       feed.stop();
     };
   }, []);
+
+  // Hydrate chart history from the persistent market archive; live feed candles take precedence.
+  useEffect(() => {
+    const symbol = feedState.instrument?.symbol;
+    if (!symbol) return;
+    let cancelled = false;
+    const intervals: ChartInterval[] = ['1m','5m','15m','30m','1h','4h','1d','1w'];
+    void Promise.all(intervals.map(async (interval) => {
+      try {
+        const rows = await getStoredCandles(symbol, interval, 500);
+        return [interval, rows.map((row) => ({
+          epoch: Number(row.epoch), open: Number(row.open), high: Number(row.high),
+          low: Number(row.low), close: Number(row.close),
+        })).filter((c) => Number.isFinite(c.epoch) && [c.open,c.high,c.low,c.close].every(Number.isFinite))] as const;
+      } catch (error) {
+        console.warn('Persistent candle history unavailable for', interval, error);
+        return [interval, []] as const;
+      }
+    })).then((results) => {
+      if (cancelled) return;
+      setFeedState((current) => {
+        if (current.instrument?.symbol !== symbol) return current;
+        const next = { ...current.candlesByInterval };
+        for (const [interval, archived] of results) {
+          const merged = new Map<number, (typeof archived)[number]>();
+          for (const candle of archived) merged.set(candle.epoch, candle);
+          for (const candle of current.candlesByInterval[interval] ?? []) merged.set(candle.epoch, candle);
+          next[interval] = [...merged.values()].sort((a,b) => a.epoch-b.epoch).slice(-2000);
+        }
+        return { ...current, candlesByInterval: next,
+          candles1m: next['1m'], candles5m: next['5m'], candles15m: next['15m'] };
+      });
+    });
+    return () => { cancelled = true; };
+  }, [feedState.instrument?.symbol]);
 
   // Listen for Service Worker notification click messages
   useEffect(() => {
