@@ -1,0 +1,49 @@
+name: Scheduled Deriv tick archive
+
+on:
+  schedule:
+    # Hourly collection keeps this within typical GitHub Actions free allowances.
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deriv-tick-archive
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Validate required configuration
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          test -n "$SUPABASE_URL" || (echo "::error::Add SUPABASE_URL as a GitHub Actions secret." && exit 1)
+          test -n "$SUPABASE_SERVICE_ROLE_KEY" || (echo "::error::Add SUPABASE_SERVICE_ROLE_KEY as a GitHub Actions secret." && exit 1)
+
+      - name: Collect recent historical ticks
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          DERIV_SYMBOL: ${{ vars.DERIV_SYMBOL || '1HZ100V' }}
+          BACKFILL_PAGE_SIZE: "5000"
+          BACKFILL_FROM_EPOCH: ${{ vars.BACKFILL_FROM_EPOCH || '' }}
+        run: |
+          if [ -z "$BACKFILL_FROM_EPOCH" ]; then
+            export BACKFILL_FROM_EPOCH="$(date -u -d '2 hours ago' +%s)"
+          fi
+          export BACKFILL_TO_EPOCH="$(date -u +%s)"
+          node scripts/tick-backfill.mjs
