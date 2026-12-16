@@ -582,10 +582,16 @@ export function evaluateMtfTradeDecision(params: {
 
   let tradePlan: ExactTradePlan | null = null;
   if (entryZone && preferredEntry !== null && rawStructuralInv !== null && stopLoss !== null && target1 !== null) {
-    const riskPoints = Math.abs(preferredEntry - stopLoss);
-    const rewardPoints1 = Math.abs(target1 - preferredEntry);
-    const rewardPoints2 = target2 !== null ? Math.abs(target2 - preferredEntry) : null;
-    const rewardPoints3 = target3 !== null ? Math.abs(target3 - preferredEntry) : null;
+    // Directional distances: invalid stop/target placement must never look profitable
+    // merely because absolute values were used.
+    const riskPoints = isBull ? preferredEntry - stopLoss : stopLoss - preferredEntry;
+    const rewardPoints1 = isBull ? target1 - preferredEntry : preferredEntry - target1;
+    const rewardPoints2 = target2 !== null
+      ? (isBull ? target2 - preferredEntry : preferredEntry - target2)
+      : null;
+    const rewardPoints3 = target3 !== null
+      ? (isBull ? target3 - preferredEntry : preferredEntry - target3)
+      : null;
 
     const rrTarget1 = riskPoints > 0 ? rewardPoints1 / riskPoints : 0;
     const rrTarget2 = riskPoints > 0 && rewardPoints2 !== null ? rewardPoints2 / riskPoints : null;
