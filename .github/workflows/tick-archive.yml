@@ -1,6 +1,10 @@
 name: Scheduled Deriv tick archive
 
 on:
+  push:
+    paths:
+      - "scripts/tick-backfill.mjs"
+      - ".github/workflows/tick-archive.yml"
   schedule:
     # Hourly collection keeps this within typical GitHub Actions free allowances.
     - cron: "23 * * * *"
