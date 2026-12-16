@@ -593,9 +593,9 @@ export function evaluateMtfTradeDecision(params: {
       ? (isBull ? target3 - preferredEntry : preferredEntry - target3)
       : null;
 
-    const rrTarget1 = riskPoints > 0 ? rewardPoints1 / riskPoints : 0;
-    const rrTarget2 = riskPoints > 0 && rewardPoints2 !== null ? rewardPoints2 / riskPoints : null;
-    const rrTarget3 = riskPoints > 0 && rewardPoints3 !== null ? rewardPoints3 / riskPoints : null;
+    const rrTarget1 = riskPoints > 0 && rewardPoints1 > 0 ? rewardPoints1 / riskPoints : 0;
+    const rrTarget2 = riskPoints > 0 && rewardPoints2 !== null && rewardPoints2 > 0 ? rewardPoints2 / riskPoints : null;
+    const rrTarget3 = riskPoints > 0 && rewardPoints3 !== null && rewardPoints3 > 0 ? rewardPoints3 / riskPoints : null;
 
     const riskAtMin = Math.abs(entryZone.low - stopLoss);
     const rewardAtMin = Math.abs(target1 - entryZone.low);
