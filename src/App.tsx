@@ -19,6 +19,7 @@ import { TerminalHeader } from './components/TerminalHeader';
 import { TradeJournalView } from './components/TradeJournalView';
 import { TurboSetupView } from './components/TurboSetupView';
 import { analyzeIctMarket, evaluateIctEntryDecision } from './engine/ictEngine';
+import { runIctHistoricalBacktest } from './engine/ictBacktest';
 import { computeIndicatorSnapshot } from './engine/indicators';
 import { analyzeMultiTimeframeIct, evaluateMtfTradeDecision } from './engine/mtfEngine';
 import { analyzePriceAction } from './engine/priceAction';
@@ -40,6 +41,7 @@ import type {
   FibonacciOteSetup,
   IctConfig,
   IctRecordedSignal,
+  MtfSignalEvaluation,
   PaperTradeOutcome,
 } from './types/ict';
 import type {
@@ -106,6 +108,8 @@ export default function App() {
   const lastRecordedSigKeyRef = useRef<string>('');
   const alertDeduplicatorRef = useRef<AlertDeduplicator>(new AlertDeduplicator());
   const prevMtfDecisionRef = useRef<string | null>(null);
+  const prevMtfSignalRef = useRef<MtfSignalEvaluation | null>(null);
+  const prevHtfBiasRef = useRef<string | null>(null);
 
   const [feedState, setFeedState] = useState<DerivFeedState>({
     status: 'CONNECTING',
@@ -406,10 +410,11 @@ export default function App() {
     }
   }, [frozenOteAnchor, livePrice, mtf.htfBias, mtfSignal.activeFibOte, mtfSignal.decision]);
 
-  // Evaluate deduplicated alerts on live updates
+  // Evaluate coordinated 6-stage alerts on live updates
   useEffect(() => {
     if (feedState.status !== 'LIVE' || feedState.isStale || livePrice === null) {
       prevMtfDecisionRef.current = mtfSignal.decision;
+      prevHtfBiasRef.current = mtf.htfBias;
       return;
     }
 
@@ -419,9 +424,15 @@ export default function App() {
       mtf,
       mtfSignal,
       prevDecision: prevMtfDecisionRef.current,
+      prevSignal: prevMtfSignalRef.current,
+      prevHtfBias: prevHtfBiasRef.current,
       livePrice,
     });
     prevMtfDecisionRef.current = mtfSignal.decision;
+    prevHtfBiasRef.current = mtf.htfBias;
+    if (mtfSignal.tradePlan) {
+      prevMtfSignalRef.current = mtfSignal;
+    }
 
     if (triggered.length > 0) {
       setAlertHistory((prev) => [...triggered, ...prev].slice(0, 150));
@@ -436,6 +447,51 @@ export default function App() {
       }
     }
   }, [feedState.status, feedState.isStale, livePrice, mtf, mtfSignal, alertConfig]);
+
+  // Compute historical strategy win rate strictly separately from Confluence Score (closed bars only)
+  const closed1mCount = Math.max(0, feedState.candles1m.length - 1);
+  const lastClosed1mEpoch =
+    feedState.candles1m.length >= 2
+      ? feedState.candles1m[feedState.candles1m.length - 2].epoch
+      : 0;
+
+  const historicalStats = useMemo(() => {
+    const journalDecided = stats.wins + stats.losses;
+    if (journalDecided >= 5) {
+      return { winRate: stats.winRate, sampleCount: journalDecided };
+    }
+    if (closed1mCount < 75) {
+      return { winRate: null, sampleCount: 0 };
+    }
+    const bt = runIctHistoricalBacktest({
+      candles1m: feedState.candles1m.slice(0, -1),
+      candles5m: feedState.candles5m.slice(0, -1),
+      candles15m: feedState.candles15m.slice(0, -1),
+      candlesByInterval: {
+        '1m': feedState.candlesByInterval['1m'].slice(0, -1),
+        '5m': feedState.candlesByInterval['5m'].slice(0, -1),
+        '15m': feedState.candlesByInterval['15m'].slice(0, -1),
+        '30m': feedState.candlesByInterval['30m'].slice(0, -1),
+        '1h': feedState.candlesByInterval['1h'].slice(0, -1),
+        '4h': feedState.candlesByInterval['4h'].slice(0, -1),
+        '1d': feedState.candlesByInterval['1d'].slice(0, -1),
+        '1w': feedState.candlesByInterval['1w'].slice(0, -1),
+      },
+      ictConfig,
+      turboConfig,
+    });
+    if (bt.outOfSampleMetrics.executedTrades >= 3) {
+      return {
+        winRate: bt.outOfSampleMetrics.winRate,
+        sampleCount: bt.outOfSampleMetrics.executedTrades,
+      };
+    }
+    if (bt.totalSignalsFound > 0) {
+      return { winRate: bt.winRate, sampleCount: bt.totalSignalsFound };
+    }
+    return { winRate: null, sampleCount: 0 };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [closed1mCount, lastClosed1mEpoch, stats.wins, stats.losses, stats.winRate, ictConfig, turboConfig]);
 
   // Record every meaningful ICT signal state (including WAIT transitions) with candle context
   useEffect(() => {
@@ -546,29 +602,33 @@ export default function App() {
   const handleEmitTestAlert = () => {
     const now = Date.now();
     const price = livePrice ?? 1800.0;
-    const htfBasis = `${mtf.htfBias} Higher-Timeframe Basis`;
-    const ltfTrig = `1m/5m ${mtfSignal.decision} @ ${price.toFixed(2)}`;
+    const htfBasis = `${mtf.htfBias} (${mtf.htfAnalysis.marketPhase}) Basis`;
+    const ltfTrig = `1M/5M ${mtfSignal.actionLabel} @ ${price.toFixed(2)}`;
     const testRecord: AlertEventRecord = {
       id: `test-${now}`,
       dedupKey: `test-${now}`,
-      triggerType: 'ENTRY_CONFIRMATION',
+      triggerType: 'ENTRY_CONFIRMED',
+      stage: 'ENTRY_CONFIRMED',
       category: 'LTF_ENTRY',
-      title: `LTF ENTRY ALERT (${mtfSignal.decision})`,
+      title: `STAGE D · ${mtfSignal.actionLabel} TEST ALERT`,
       htfBasisSummary: htfBasis,
       ltfTriggerSummary: ltfTrig,
       message: formatIctAlertMessage({
-        bias: mtf.htfBias,
-        direction: mtfSignal.decision,
+        stageLabel: 'ENTRY CONFIRMED (TEST)',
+        bias: `${mtf.htfBias} · ${mtf.htfAnalysis.marketPhase}`,
+        direction: mtfSignal.actionLabel,
         confluenceScore: mtfSignal.confluenceScore,
         htfBasisText: htfBasis,
         ltfTriggerText: ltfTrig,
         entryZoneText: mtfSignal.entryZone
           ? `${mtfSignal.entryZone.low.toFixed(2)}–${mtfSignal.entryZone.high.toFixed(2)}`
           : price.toFixed(2),
+        preferredEntryText: mtfSignal.tradePlan?.preferredEntry.toFixed(2),
         stopText: mtfSignal.stopLoss !== null ? mtfSignal.stopLoss.toFixed(2) : 'N/A',
-        targetText: mtfSignal.target1 !== null ? mtfSignal.target1.toFixed(2) : 'N/A',
+        targetText: mtfSignal.target1 !== null ? `T1 ${mtfSignal.target1.toFixed(2)}` : 'N/A',
         rrText: mtfSignal.riskRewardRatio !== null ? `1:${mtfSignal.riskRewardRatio}` : 'N/A',
         alignmentText: mtfSignal.timeframeAlignment,
+        reasoningText: mtfSignal.decisionReason,
       }),
       bias: mtf.htfBias,
       direction: mtfSignal.direction,
@@ -650,8 +710,9 @@ export default function App() {
               : isBear
                 ? 'text-rose-400'
                 : 'text-sky-300';
-            const categoryLabel =
-              item.category === 'LTF_ENTRY'
+            const categoryLabel = item.stage
+              ? item.stage.replace(/_/g, ' ')
+              : item.category === 'LTF_ENTRY'
                 ? 'LTF Entry · HTF Basis'
                 : item.category === 'HTF_SETUP'
                   ? 'HTF Setup Basis'
@@ -759,6 +820,8 @@ export default function App() {
             turboConfig={turboConfig}
             isCooldownActive={isCooldownActive}
             cooldownReason={riskConfig.cooldownReason}
+            historicalWinRate={historicalStats.winRate}
+            historicalSampleCount={historicalStats.sampleCount}
             onNavigate={setActiveTab}
           />
         )}
@@ -880,6 +943,7 @@ export default function App() {
             candles1m={feedState.candles1m}
             candles5m={feedState.candles5m}
             candles15m={feedState.candles15m}
+            candlesByInterval={feedState.candlesByInterval}
             ictConfig={ictConfig}
             turboConfig={turboConfig}
             onLogTradeClick={() => setActiveTab('journal')}

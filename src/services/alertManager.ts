@@ -2,6 +2,8 @@ import type {
   AlertConfig,
   AlertEventRecord,
   AlertTriggerType,
+  CoordinatedAlertStage,
+  ExactTradePlan,
   MtfIctSnapshot,
   MtfSignalEvaluation,
 } from '../types/ict';
@@ -13,50 +15,63 @@ export const DEFAULT_ALERT_CONFIG: AlertConfig = {
   serviceWorkerRelayEnabled: true,
   soundEnabled: false,
   vibrationEnabled: false,
-  cooldownSeconds: 90,
-  approachingLiquidityAtr: 0.45,
+  cooldownSeconds: 120,
+  approachingLiquidityAtr: 0.6,
   triggers: {
-    APPROACHING_LIQUIDITY: true,
-    LIQUIDITY_SWEEP: true,
-    MSS_CHOCH: true,
-    DISPLACEMENT: true,
-    FVG_DETECTED: true,
-    ENTERING_OTE: true,
+    // Primary Coordinated 6-Stage Pipeline (A–F)
+    HTF_ANALYSIS_COMPLETED: true,
+    APPROACHING_HTF_POI: true,
+    LTF_SETUP_DEVELOPING: true,
+    ENTRY_CONFIRMED: true,
+    ENTRY_MISSED_EXPIRED: true,
+    SETUP_INVALIDATED: true,
+    // Compatibility toggles kept false/synced to prevent random uncoordinated alerts
+    APPROACHING_LIQUIDITY: false,
+    LIQUIDITY_SWEEP: false,
+    MSS_CHOCH: false,
+    DISPLACEMENT: false,
+    FVG_DETECTED: false,
+    ENTERING_OTE: false,
     BULLISH_SETUP_READY: true,
     BEARISH_SETUP_READY: true,
     ENTRY_CONFIRMATION: true,
-    SETUP_INVALIDATED: true,
     TARGET_REACHED: true,
   },
 };
 
 export function formatIctAlertMessage(params: {
+  stageLabel?: string;
   bias: string;
   direction: string;
   confluenceScore: number;
   entryZoneText: string;
+  preferredEntryText?: string;
   stopText: string;
   targetText: string;
   rrText: string;
   alignmentText: string;
   htfBasisText?: string;
   ltfTriggerText?: string;
+  reasoningText?: string;
 }): string {
   const lines = [
-    'VOLATILITY 100 (1s) — ICT SETUP',
+    params.stageLabel
+      ? `VOLATILITY 100 (1s) — ${params.stageLabel}`
+      : 'VOLATILITY 100 (1s) — ICT SETUP',
     `Bias: ${params.bias}`,
-    `Direction: ${params.direction}`,
+    `Decision: ${params.direction}`,
     `Confluence Score: ${params.confluenceScore}/100`,
   ];
   if (params.htfBasisText) lines.push(`HTF Basis: ${params.htfBasisText}`);
-  if (params.ltfTriggerText) lines.push(`LTF Trigger: ${params.ltfTriggerText}`);
+  if (params.ltfTriggerText) lines.push(`LTF Execution: ${params.ltfTriggerText}`);
   lines.push(
-    `Entry Zone (OTE): ${params.entryZoneText}`,
+    `Entry Zone: ${params.entryZoneText}${params.preferredEntryText ? ` (Pref: ${params.preferredEntryText})` : ''}`,
     `Stop / Invalidation: ${params.stopText}`,
-    `Target: ${params.targetText}`,
-    `Estimated R:R: ${params.rrText}`,
+    `Targets: ${params.targetText}`,
+    `Risk:Reward: ${params.rrText}`,
     `Timeframe Alignment: ${params.alignmentText}`,
   );
+  if (params.reasoningText) lines.push(`Reasoning: ${params.reasoningText}`);
   return lines.join('\n');
 }
 
@@ -73,8 +88,8 @@ export function playAlertChime(): void {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(784, now); // G5
-    osc.frequency.setValueAtTime(1046.5, now + 0.09); // C6
+    osc.frequency.setValueAtTime(784, now);
+    osc.frequency.setValueAtTime(1046.5, now + 0.09);
     gain.gain.setValueAtTime(0.06, now);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.32);
 
@@ -124,7 +139,7 @@ export async function dispatchSystemNotification(
     icon: '/pwa-192x192.png',
     badge: '/pwa-192x192.png',
     tag: record.dedupKey,
-    requireInteraction: record.category === 'LTF_ENTRY',
+    requireInteraction: record.stage === 'ENTRY_CONFIRMED' || record.category === 'LTF_ENTRY',
     data: { url: '/', alertId: record.id },
   };
 
@@ -152,7 +167,7 @@ export class AlertDeduplicator {
       return false;
     }
     this.seenKeys.set(dedupKey, nowMs);
-    if (this.seenKeys.size > 400) {
+    if (this.seenKeys.size > 500) {
       const oldestKey = this.seenKeys.keys().next().value;
       if (oldestKey) this.seenKeys.delete(oldestKey);
     }
@@ -164,37 +179,87 @@ function buildHtfBasisSummary(mtf: MtfIctSnapshot): {
   summary: string;
   hasHtfSetup: boolean;
   htfAnchorTf: ChartInterval;
+  nearestPoiZone: { low: number; high: number; label: string; timeframe: ChartInterval } | null;
 } {
-  const htfOrder: ChartInterval[] = ['4h', '1h', '30m', '15m'];
+  const htfOrder: ChartInterval[] = ['1w', '1d', '4h', '1h'];
+  const dominant = mtf.htfBias;
   const alignedHtf = htfOrder.filter(
-    (tf) => mtf.htfBias !== 'NEUTRAL' && mtf.byTimeframe[tf].bias === mtf.htfBias,
+    (tf) => dominant !== 'NEUTRAL' && mtf.byTimeframe[tf].bias === dominant,
   );
 
-  // Look for active POI (FVG / OB / Fib OTE) on 15m, 30m, 1h, or 4h matching HTF bias
-  let htfAnchorTf: ChartInterval = alignedHtf[alignedHtf.length - 1] ?? '15m';
-  const poiTags: string[] = [];
+  let htfAnchorTf: ChartInterval = alignedHtf[alignedHtf.length - 1] ?? '1h';
+  let nearestPoiZone: { low: number; high: number; label: string; timeframe: ChartInterval } | null =
+    null;
 
-  for (const tf of ['15m', '30m', '1h', '4h'] as ChartInterval[]) {
-    const snap = mtf.byTimeframe[tf];
-    if (mtf.htfBias === 'NEUTRAL') continue;
-    const hasFvg = snap.fvgs.some((f) => f.direction === mtf.htfBias && f.status !== 'FILLED');
-    const hasOb = snap.orderBlocks.some((o) => o.direction === mtf.htfBias && o.status !== 'INVALIDATED');
-    const hasOte = Boolean(snap.fibOte && snap.fibOte.direction === mtf.htfBias);
-    if (hasFvg || hasOb || hasOte) {
-      htfAnchorTf = tf;
-      const parts = [hasFvg ? 'FVG' : null, hasOb ? 'OB' : null, hasOte ? 'OTE' : null]
-        .filter(Boolean)
-        .join('/');
-      poiTags.push(`${tf.toUpperCase()} ${parts}`);
+  if (dominant !== 'NEUTRAL') {
+    const conf = mtf.htfAnalysis.fvgObConfluences.find((c) => c.direction === dominant);
+    if (conf) {
+      htfAnchorTf = conf.timeframe;
+      nearestPoiZone = {
+        low: conf.low,
+        high: conf.high,
+        label: `${conf.timeframe.toUpperCase()} FVG+OB`,
+        timeframe: conf.timeframe,
+      };
+    } else {
+      const ob = mtf.htfAnalysis.importantOrderBlocks.find((o) => o.direction === dominant);
+      const fvg = mtf.htfAnalysis.importantFvgs.find((f) => f.direction === dominant);
+      if (ob) {
+        htfAnchorTf = ob.timeframe ?? '1h';
+        nearestPoiZone = {
+          low: ob.low,
+          high: ob.high,
+          label: `${htfAnchorTf.toUpperCase()} OB`,
+          timeframe: htfAnchorTf,
+        };
+      } else if (fvg) {
+        htfAnchorTf = fvg.timeframe ?? '1h';
+        nearestPoiZone = {
+          low: fvg.low,
+          high: fvg.high,
+          label: `${htfAnchorTf.toUpperCase()} FVG`,
+          timeframe: htfAnchorTf,
+        };
+      }
     }
   }
 
   const tfList = alignedHtf.length > 0 ? alignedHtf.map((t) => t.toUpperCase()).join('/') : 'HTF';
-  const poiNote = poiTags.length > 0 ? ` (${poiTags.slice(0, 2).join(', ')})` : '';
+  const phase = mtf.htfAnalysis.marketPhase;
   return {
-    summary: `${tfList} ${mtf.htfBias}${poiNote}`,
-    hasHtfSetup: mtf.htfBias !== 'NEUTRAL' && alignedHtf.length >= 2 && poiTags.length > 0,
+    summary: `${tfList} ${dominant} (${phase})${nearestPoiZone ? ` · ${nearestPoiZone.label}` : ''}`,
+    hasHtfSetup: dominant !== 'NEUTRAL' && (alignedHtf.length >= 2 || nearestPoiZone !== null),
     htfAnchorTf,
+    nearestPoiZone,
+  };
+}
+
+function formatPlanFields(mtfSignal: MtfSignalEvaluation) {
+  const p: ExactTradePlan | null = mtfSignal.tradePlan;
+  if (p) {
+    const targets = [
+      `T1 ${p.target1.toFixed(2)}`,
+      p.target2 !== null ? `T2 ${p.target2.toFixed(2)}` : null,
+      p.target3 !== null ? `T3 ${p.target3.toFixed(2)}` : null,
+    ]
+      .filter(Boolean)
+      .join(' / ');
+    return {
+      entryZoneText: `${p.entryZoneMin.toFixed(2)}–${p.entryZoneMax.toFixed(2)}`,
+      preferredEntryText: p.preferredEntry.toFixed(2),
+      stopText: `${p.stopLoss.toFixed(2)} (Inv ${p.structuralInvalidationLevel.toFixed(2)})`,
+      targetText: targets,
+      rrText: `1:${p.rrTarget1} pref (zone 1:${p.rrAtZoneMin}–1:${p.rrAtZoneMax})`,
+    };
+  }
+  return {
+    entryZoneText: mtfSignal.entryZone
+      ? `${mtfSignal.entryZone.low.toFixed(2)}–${mtfSignal.entryZone.high.toFixed(2)}`
+      : 'Waiting LTF zone',
+    preferredEntryText: mtfSignal.entryZone ? mtfSignal.entryZone.midpoint.toFixed(2) : undefined,
+    stopText: mtfSignal.stopLoss !== null ? mtfSignal.stopLoss.toFixed(2) : 'N/A',
+    targetText: mtfSignal.target1 !== null ? mtfSignal.target1.toFixed(2) : 'N/A',
+    rrText: mtfSignal.riskRewardRatio !== null ? `1:${mtfSignal.riskRewardRatio}` : 'N/A',
   };
 }
 
@@ -204,6 +269,8 @@ export function evaluateAlertTriggers(params: {
   mtf: MtfIctSnapshot;
   mtfSignal: MtfSignalEvaluation;
   prevDecision: string | null;
+  prevSignal?: MtfSignalEvaluation | null;
+  prevHtfBias?: string | null;
   livePrice: number | null;
   nowMs?: number;
 }): AlertEventRecord[] {
@@ -213,6 +280,8 @@ export function evaluateAlertTriggers(params: {
     mtf,
     mtfSignal,
     prevDecision,
+    prevSignal,
+    prevHtfBias,
     livePrice,
     nowMs = Date.now(),
   } = params;
@@ -222,54 +291,55 @@ export function evaluateAlertTriggers(params: {
   const events: AlertEventRecord[] = [];
   const tf1m = mtf.byTimeframe['1m'];
   const tf5m = mtf.byTimeframe['5m'];
-  const atr = Math.max(0.25, tf1m.atr14 || 1);
-
-  const entryZoneText = mtfSignal.entryZone
-    ? `${mtfSignal.entryZone.low.toFixed(2)}–${mtfSignal.entryZone.high.toFixed(2)}`
-    : 'N/A';
-  const stopText = mtfSignal.stopLoss !== null ? mtfSignal.stopLoss.toFixed(2) : 'N/A';
-  const targetText = mtfSignal.target1 !== null ? mtfSignal.target1.toFixed(2) : 'N/A';
-  const rrText = mtfSignal.riskRewardRatio !== null ? `1:${mtfSignal.riskRewardRatio}` : 'N/A';
-
+  const tf15m = mtf.byTimeframe['15m'];
+  const atr15 = Math.max(0.5, tf15m.atr14 || tf5m.atr14 || tf1m.atr14 || 1);
   const htfBasis = buildHtfBasisSummary(mtf);
+  const planFields = formatPlanFields(mtfSignal);
 
-  const makeAlert = (
-    triggerType: AlertTriggerType,
+  const emitStage = (
+    stage: CoordinatedAlertStage,
     dedupKey: string,
     title: string,
     timeframe: ChartInterval,
     options?: {
       category?: AlertEventRecord['category'];
-      htfBasisSummary?: string;
       ltfTriggerSummary?: string;
-      extraNote?: string;
+      reasoningText?: string;
+      compatTriggers?: AlertTriggerType[];
     },
   ) => {
-    if (!config.triggers[triggerType]) return;
+    const stageEnabled = config.triggers[stage];
+    const compatEnabled = options?.compatTriggers?.some((k) => config.triggers[k]) ?? false;
+    if (!stageEnabled && !compatEnabled) return;
     if (!deduplicator.canEmit(dedupKey, config.cooldownSeconds, nowMs)) return;
 
-    const body = formatIctAlertMessage({
-      bias: `${mtf.htfBias}${options?.extraNote ? ` (${options.extraNote})` : ''}`,
-      direction: mtfSignal.decision !== 'WAIT / NO TRADE' ? mtfSignal.decision : mtfSignal.direction,
+    const stageLabel = stage.replace(/_/g, ' ');
+    const message = formatIctAlertMessage({
+      stageLabel,
+      bias: `${mtf.htfBias} · ${mtf.htfAnalysis.marketPhase}`,
+      direction: mtfSignal.actionLabel,
       confluenceScore: mtfSignal.confluenceScore,
-      entryZoneText,
-      stopText,
-      targetText,
-      rrText,
+      entryZoneText: planFields.entryZoneText,
+      preferredEntryText: planFields.preferredEntryText,
+      stopText: planFields.stopText,
+      targetText: planFields.targetText,
+      rrText: planFields.rrText,
       alignmentText: mtfSignal.timeframeAlignment,
-      htfBasisText: options?.htfBasisSummary,
-      ltfTriggerText: options?.ltfTriggerSummary,
+      htfBasisText: htfBasis.summary,
+      ltfTriggerText: options?.ltfTriggerSummary ?? mtfSignal.ltfExecutionStatus,
+      reasoningText: options?.reasoningText ?? mtfSignal.decisionReason,
     });
 
     events.push({
       id: `alt-${nowMs}-${Math.random().toString(36).slice(2, 7)}`,
       dedupKey,
-      triggerType,
+      triggerType: stage,
+      stage,
       category: options?.category ?? 'ICT_EVENT',
       title,
-      message: body,
-      htfBasisSummary: options?.htfBasisSummary,
-      ltfTriggerSummary: options?.ltfTriggerSummary,
+      message,
+      htfBasisSummary: htfBasis.summary,
+      ltfTriggerSummary: options?.ltfTriggerSummary ?? mtfSignal.ltfExecutionStatus,
       bias: mtf.htfBias,
       direction: mtfSignal.direction,
       confluenceScore: mtfSignal.confluenceScore,
@@ -280,220 +350,183 @@ export function evaluateAlertTriggers(params: {
     });
   };
 
-  // A. Higher-Timeframe (15m / 1h / 4h) Setup Basis Forming
-  if (htfBasis.hasHtfSetup) {
-    const setupTrigger: AlertTriggerType =
-      mtf.htfBias === 'BULLISH' ? 'BULLISH_SETUP_READY' : 'BEARISH_SETUP_READY';
-    const htfAnchorFvg = mtf.byTimeframe[htfBasis.htfAnchorTf].fvgs.find(
-      (f) => f.direction === mtf.htfBias && f.status !== 'FILLED',
-    );
-    const htfKey = `htf-basis-${htfBasis.htfAnchorTf}-${mtf.htfBias}-${htfAnchorFvg?.createdEpoch ?? Math.floor(nowMs / 900000)}`;
-    makeAlert(
-      setupTrigger,
-      htfKey,
-      `HTF SETUP BASIS (${htfBasis.htfAnchorTf.toUpperCase()}): ${mtf.htfBias}`,
+  // STAGE A: HTF Analysis Completed / Bias Updated
+  if (
+    mtf.htfBias !== 'NEUTRAL' &&
+    htfBasis.hasHtfSetup &&
+    (prevHtfBias === undefined || prevHtfBias !== mtf.htfBias)
+  ) {
+    const bucketKey = Math.floor(nowMs / (15 * 60 * 1000));
+    emitStage(
+      'HTF_ANALYSIS_COMPLETED',
+      `stage-a-${mtf.htfBias}-${mtf.htfAnalysis.marketPhase}-${bucketKey}`,
+      `STAGE A · HTF ${mtf.htfBias} (${mtf.htfAnalysis.marketPhase})`,
       htfBasis.htfAnchorTf,
       {
         category: 'HTF_SETUP',
-        htfBasisSummary: htfBasis.summary,
-        ltfTriggerSummary: 'Monitoring 1m/5m for pullback & entry trigger',
-        extraNote: `HTF ${htfBasis.htfAnchorTf.toUpperCase()} Setup`,
+        ltfTriggerSummary: `DOL: ${mtf.htfAnalysis.nearestDrawOnLiquidity.label}`,
+        reasoningText: mtf.htfAnalysis.narrativeExplanation,
       },
     );
   }
 
-  // B. Lower-Timeframe (1m / 5m) Entries Backed by HTF Setup Basis
-  if (mtfSignal.decision === 'ENTER UP') {
-    makeAlert(
-      'BULLISH_SETUP_READY',
-      `bull-ready-${mtfSignal.id}`,
-      `LTF ENTRY: ENTER UP (${htfBasis.summary})`,
-      '1m',
-      {
-        category: 'LTF_ENTRY',
-        htfBasisSummary: htfBasis.summary,
-        ltfTriggerSummary: `1m/5m ENTER UP · ${mtfSignal.entryZone?.label ?? 'Confirmed POI'}`,
-        extraNote: 'ENTER UP',
-      },
-    );
-    if (prevDecision !== 'ENTER UP') {
-      makeAlert(
-        'ENTRY_CONFIRMATION',
-        `entry-up-${mtfSignal.id}-${Math.floor(nowMs / 60000)}`,
-        `PUSH ENTRY: ENTER UP @ ${livePrice.toFixed(2)}`,
-        '1m',
+  // STAGE B: Price Approaching HTF POI (FVG, OB, FVG+OB Confluence, or Fib OTE)
+  if (mtf.htfBias !== 'NEUTRAL') {
+    const poi = htfBasis.nearestPoiZone;
+    const ote = mtfSignal.activeFibOte ?? mtf.primaryFibOte;
+    const nearPoi =
+      poi !== null &&
+      livePrice >= poi.low - atr15 * config.approachingLiquidityAtr &&
+      livePrice <= poi.high + atr15 * config.approachingLiquidityAtr;
+    const nearOte =
+      ote !== null &&
+      ote.direction === mtf.htfBias &&
+      (ote.priceInOte ||
+        (livePrice >= ote.oteLow - atr15 * 0.5 && livePrice <= ote.oteHigh + atr15 * 0.5));
+
+    if (nearPoi || nearOte) {
+      const label = nearPoi && poi ? poi.label : `${ote?.timeframe.toUpperCase() ?? '15M'} Fib OTE`;
+      const rangeStr =
+        nearPoi && poi
+          ? `${poi.low.toFixed(2)}–${poi.high.toFixed(2)}`
+          : ote
+            ? `${ote.oteLow.toFixed(2)}–${ote.oteHigh.toFixed(2)}`
+            : 'POI';
+      emitStage(
+        'APPROACHING_HTF_POI',
+        `stage-b-${mtf.htfBias}-${label}-${rangeStr}`,
+        `STAGE B · Approaching ${label} (${rangeStr})`,
+        nearPoi && poi ? poi.timeframe : (ote?.timeframe ?? '15m'),
         {
-          category: 'LTF_ENTRY',
-          htfBasisSummary: htfBasis.summary,
-          ltfTriggerSummary: `1m Entry Confirmed from ${htfBasis.htfAnchorTf.toUpperCase()} basis`,
-          extraNote: 'LTF Entry Confirmed',
-        },
-      );
-    }
-  } else if (mtfSignal.decision === 'ENTER DOWN') {
-    makeAlert(
-      'BEARISH_SETUP_READY',
-      `bear-ready-${mtfSignal.id}`,
-      `LTF ENTRY: ENTER DOWN (${htfBasis.summary})`,
-      '1m',
-      {
-        category: 'LTF_ENTRY',
-        htfBasisSummary: htfBasis.summary,
-        ltfTriggerSummary: `1m/5m ENTER DOWN · ${mtfSignal.entryZone?.label ?? 'Confirmed POI'}`,
-        extraNote: 'ENTER DOWN',
-      },
-    );
-    if (prevDecision !== 'ENTER DOWN') {
-      makeAlert(
-        'ENTRY_CONFIRMATION',
-        `entry-down-${mtfSignal.id}-${Math.floor(nowMs / 60000)}`,
-        `PUSH ENTRY: ENTER DOWN @ ${livePrice.toFixed(2)}`,
-        '1m',
-        {
-          category: 'LTF_ENTRY',
-          htfBasisSummary: htfBasis.summary,
-          ltfTriggerSummary: `1m Entry Confirmed from ${htfBasis.htfAnchorTf.toUpperCase()} basis`,
-          extraNote: 'LTF Entry Confirmed',
+          category: 'HTF_SETUP',
+          ltfTriggerSummary: `Spot @ ${livePrice.toFixed(2)} testing ${label}; monitoring 5M/1M confirmation`,
+          reasoningText: mtfSignal.nextExpectedSetup,
         },
       );
     }
   }
 
-  // C. Lower-Timeframe (1m / 5m) MSS/CHOCH & OTE Entry Alignment with Active HTF Bias
-  const latestLtfShift = [...tf1m.structureShifts, ...tf5m.structureShifts]
-    .filter((sh) => sh.direction === mtf.htfBias && (sh.kind === 'MSS' || sh.kind === 'CHOCH'))
-    .sort((a, b) => b.epoch - a.epoch)[0];
+  // STAGE C: Lower-Timeframe Setup Developing (15M/5M/1M sweep/MSS/CISD aligned w/ HTF, not yet ENTER)
+  if (mtf.htfBias !== 'NEUTRAL' && mtfSignal.primaryDecision !== 'ENTER') {
+    const alignedLtfShift = [
+      ...tf15m.structureShifts,
+      ...tf5m.structureShifts,
+      ...tf1m.structureShifts,
+    ]
+      .filter((sh) => sh.direction === mtf.htfBias && (sh.kind === 'MSS' || sh.kind === 'CHOCH'))
+      .sort((a, b) => b.epoch - a.epoch)[0];
+    const alignedLtfCisd = [...tf5m.cisds, ...tf1m.cisds]
+      .filter((c) => c.direction === mtf.htfBias)
+      .sort((a, b) => b.epoch - a.epoch)[0];
+    const alignedLtfSweep = mtf.allSweeps.find(
+      (s) => s.direction === mtf.htfBias && (s.timeframe === '1m' || s.timeframe === '5m' || s.timeframe === '15m'),
+    );
 
-  if (latestLtfShift && mtf.htfBias !== 'NEUTRAL') {
-    const ltfTf = latestLtfShift.timeframe ?? '1m';
-    const barsAgo = (mtf.byTimeframe[ltfTf].closedCount ?? 0) - latestLtfShift.barIndex;
-    if (barsAgo <= 2) {
-      makeAlert(
-        'MSS_CHOCH',
-        `ltf-shift-basis-${latestLtfShift.id}`,
-        `LTF ${ltfTf.toUpperCase()} ${latestLtfShift.kind} Aligned w/ ${htfBasis.htfAnchorTf.toUpperCase()}`,
-        ltfTf,
+    if (alignedLtfShift || alignedLtfCisd || alignedLtfSweep) {
+      const sigId = alignedLtfShift?.id ?? alignedLtfCisd?.id ?? alignedLtfSweep?.id ?? 'ltf-dev';
+      const tfUsed =
+        alignedLtfShift?.timeframe ?? alignedLtfCisd?.timeframe ?? alignedLtfSweep?.timeframe ?? '5m';
+      emitStage(
+        'LTF_SETUP_DEVELOPING',
+        `stage-c-${mtf.htfBias}-${sigId}`,
+        `STAGE C · ${tfUsed.toUpperCase()} ${mtf.htfBias} Setup Developing`,
+        tfUsed,
         {
-          category: 'LTF_ENTRY',
-          htfBasisSummary: htfBasis.summary,
-          ltfTriggerSummary: `${ltfTf.toUpperCase()} ${latestLtfShift.direction} ${latestLtfShift.kind} @ ${latestLtfShift.brokenLevel.toFixed(2)}`,
-          extraNote: `${ltfTf.toUpperCase()} ${latestLtfShift.kind}`,
+          category: 'HTF_SETUP',
+          ltfTriggerSummary:
+            alignedLtfShift?.explanation ??
+            alignedLtfCisd?.explanation ??
+            alignedLtfSweep?.explanation ??
+            'LTF liquidity reaction aligned with HTF bias',
+          reasoningText: mtfSignal.decisionReason,
         },
       );
     }
   }
 
-  // D. Approaching Liquidity (BSL / SSL / PDH / PDL)
-  const keyLiqLevels: { label: string; price: number }[] = [
-    ...(tf1m.bslLevels[0] ? [{ label: '1m BSL', price: tf1m.bslLevels[0] }] : []),
-    ...(tf1m.sslLevels[0] ? [{ label: '1m SSL', price: tf1m.sslLevels[0] }] : []),
-    ...(mtf.referenceLevels.pdh ? [{ label: 'PDH', price: mtf.referenceLevels.pdh }] : []),
-    ...(mtf.referenceLevels.pdl ? [{ label: 'PDL', price: mtf.referenceLevels.pdl }] : []),
-  ];
-  for (const lvl of keyLiqLevels) {
-    if (Math.abs(livePrice - lvl.price) <= atr * config.approachingLiquidityAtr) {
-      makeAlert(
-        'APPROACHING_LIQUIDITY',
-        `app-liq-${lvl.label}-${lvl.price.toFixed(1)}`,
-        `Approaching ${lvl.label} (${lvl.price.toFixed(2)})`,
-        '1m',
-        { extraNote: `Near ${lvl.label}`, htfBasisSummary: htfBasis.summary },
-      );
-    }
-  }
-
-  // E. Latest Liquidity Sweep (closed 1m/5m)
-  const latestSweep = mtf.allSweeps[0];
-  if (latestSweep && (latestSweep.timeframe === '1m' || latestSweep.timeframe === '5m')) {
-    makeAlert(
-      'LIQUIDITY_SWEEP',
-      `sweep-${latestSweep.id}`,
-      `${latestSweep.timeframe.toUpperCase()} ${latestSweep.sweepType.replace('_', ' ')} Confirmed`,
-      latestSweep.timeframe ?? '1m',
-      {
-        category: latestSweep.direction === mtf.htfBias ? 'LTF_ENTRY' : 'ICT_EVENT',
-        htfBasisSummary: htfBasis.summary,
-        ltfTriggerSummary: latestSweep.sourceLabel,
-        extraNote: latestSweep.sourceLabel,
-      },
-    );
-  }
-
-  // F. Displacement (1m)
-  const latestDisp = tf1m.displacements[tf1m.displacements.length - 1];
-  if (latestDisp && tf1m.closedCount - latestDisp.barIndex <= 2) {
-    makeAlert(
-      'DISPLACEMENT',
-      `disp-${latestDisp.id}`,
-      `1m ${latestDisp.direction} Displacement (${latestDisp.atrMultiple.toFixed(1)}x ATR)`,
-      '1m',
-      { extraNote: 'Displacement', htfBasisSummary: htfBasis.summary },
-    );
-  }
-
-  // G. FVG Detected (1m / 5m)
-  const latestFvg = tf1m.fvgs[tf1m.fvgs.length - 1];
-  if (latestFvg && latestFvg.status === 'UNMITIGATED' && tf1m.closedCount - latestFvg.createdBarIndex <= 3) {
-    makeAlert(
-      'FVG_DETECTED',
-      `fvg-${latestFvg.id}`,
-      `1m ${latestFvg.direction} FVG (${latestFvg.low.toFixed(2)}–${latestFvg.high.toFixed(2)})`,
-      '1m',
-      {
-        category: latestFvg.direction === mtf.htfBias ? 'LTF_ENTRY' : 'ICT_EVENT',
-        htfBasisSummary: htfBasis.summary,
-        ltfTriggerSummary: `1m ${latestFvg.direction} FVG created`,
-        extraNote: 'FVG POI',
-      },
-    );
-  }
-
-  // H. Entering OTE Zone (62%-79%)
-  if (mtfSignal.activeFibOte?.priceInOte) {
-    makeAlert(
-      'ENTERING_OTE',
-      `ote-${mtfSignal.activeFibOte.id}`,
-      `Spot in ${mtfSignal.activeFibOte.timeframe.toUpperCase()} Fib OTE (62%–79%)`,
-      mtfSignal.activeFibOte.timeframe,
-      {
-        category:
-          mtfSignal.activeFibOte.timeframe === '1m' || mtfSignal.activeFibOte.timeframe === '5m'
-            ? 'LTF_ENTRY'
-            : 'HTF_SETUP',
-        htfBasisSummary: htfBasis.summary,
-        ltfTriggerSummary: `Retraced into ${mtfSignal.activeFibOte.timeframe.toUpperCase()} 62%–79% OTE`,
-        extraNote: 'Inside OTE Zone',
-      },
-    );
-  }
-
-  // I. Setup Invalidated
+  // STAGE D: ENTRY CONFIRMED — strictly requires BOTH primaryDecision === 'ENTER' AND riskValidation.passed
   if (
-    mtfSignal.stopLoss !== null &&
-    ((mtfSignal.direction === 'UP' && livePrice <= mtfSignal.stopLoss) ||
-      (mtfSignal.direction === 'DOWN' && livePrice >= mtfSignal.stopLoss))
+    mtfSignal.primaryDecision === 'ENTER' &&
+    mtfSignal.riskValidation.passed &&
+    mtfSignal.tradePlan !== null
   ) {
-    makeAlert(
+    const dirTrigger: AlertTriggerType =
+      mtfSignal.direction === 'UP' ? 'BULLISH_SETUP_READY' : 'BEARISH_SETUP_READY';
+    const isFreshTransition = prevDecision !== mtfSignal.decision;
+    const stageKey = isFreshTransition
+      ? `stage-d-fresh-${mtfSignal.id}-${Math.floor(nowMs / 60000)}`
+      : `stage-d-${mtfSignal.id}`;
+
+    emitStage(
+      'ENTRY_CONFIRMED',
+      stageKey,
+      `STAGE D · ${mtfSignal.actionLabel} CONFIRMED @ ${livePrice.toFixed(2)}`,
+      '1m',
+      {
+        category: 'LTF_ENTRY',
+        ltfTriggerSummary: `1M/5M ${mtfSignal.actionLabel} · ${mtfSignal.tradePlan.entrySourceLabel}`,
+        reasoningText: mtfSignal.setupExplanation,
+        compatTriggers: [dirTrigger, 'ENTRY_CONFIRMATION'],
+      },
+    );
+  }
+
+  // STAGE E: ENTRY MISSED OR EXPIRED (spot ran past TP1 without entry, or setup expired)
+  const missedViaPlan = Boolean(
+    mtfSignal.riskValidation.rejectionReasons.some((r) => /missed|extended|already passed/i.test(r)),
+  );
+  const expiredFromPrev = Boolean(
+    prevSignal?.tradePlan &&
+      mtfSignal.primaryDecision !== 'ENTER' &&
+      ((prevSignal.tradePlan.direction === 'UP' && livePrice >= prevSignal.tradePlan.target1) ||
+        (prevSignal.tradePlan.direction === 'DOWN' && livePrice <= prevSignal.tradePlan.target1) ||
+        (mtf.byTimeframe['1m'].swings[mtf.byTimeframe['1m'].swings.length - 1]?.epoch ?? 0) >
+          prevSignal.tradePlan.expiryEpoch),
+  );
+
+  if (missedViaPlan || expiredFromPrev) {
+    const refId = prevSignal?.id ?? mtfSignal.id;
+    emitStage(
+      'ENTRY_MISSED_EXPIRED',
+      `stage-e-${refId}`,
+      `STAGE E · Entry Missed / Setup Expired`,
+      '1m',
+      {
+        category: 'ICT_EVENT',
+        ltfTriggerSummary: 'Price reached objective or setup validity window expired',
+        reasoningText: mtfSignal.decisionReason,
+      },
+    );
+  }
+
+  // STAGE F: SETUP INVALIDATED (structural stop/invalidation breached)
+  const activeStop =
+    prevSignal?.tradePlan?.stopLoss ??
+    prevSignal?.stopLoss ??
+    mtfSignal.tradePlan?.stopLoss ??
+    mtfSignal.stopLoss;
+  const activeDir =
+    prevSignal?.direction && prevSignal.direction !== 'NEUTRAL'
+      ? prevSignal.direction
+      : mtfSignal.direction;
+
+  const stopBreached =
+    activeStop !== null &&
+    ((activeDir === 'UP' && livePrice <= activeStop) ||
+      (activeDir === 'DOWN' && livePrice >= activeStop));
+
+  if (stopBreached && activeStop !== null) {
+    const refId = prevSignal?.id ?? mtfSignal.id;
+    emitStage(
       'SETUP_INVALIDATED',
-      `inv-${mtfSignal.id}-${mtfSignal.stopLoss.toFixed(2)}`,
-      `Setup Invalidated (${mtfSignal.stopLoss.toFixed(2)} breached)`,
+      `stage-f-${refId}-${activeStop.toFixed(2)}`,
+      `STAGE F · Setup Invalidated (${activeStop.toFixed(2)} breached)`,
       '1m',
-      { extraNote: 'Invalidated' },
-    );
-  }
-
-  // J. Target Reached
-  if (
-    mtfSignal.target1 !== null &&
-    ((mtfSignal.direction === 'UP' && livePrice >= mtfSignal.target1) ||
-      (mtfSignal.direction === 'DOWN' && livePrice <= mtfSignal.target1))
-  ) {
-    makeAlert(
-      'TARGET_REACHED',
-      `tp1-${mtfSignal.id}-${mtfSignal.target1.toFixed(2)}`,
-      `Target 1 Reached (${mtfSignal.target1.toFixed(2)})`,
-      '1m',
-      { extraNote: 'Target 1 Hit' },
+      {
+        category: 'ICT_EVENT',
+        ltfTriggerSummary: `Invalidation level ${activeStop.toFixed(2)} breached at ${livePrice.toFixed(2)}`,
+        reasoningText: 'Structural invalidation violated. Stand aside until fresh structure develops.',
+      },
     );
   }
 

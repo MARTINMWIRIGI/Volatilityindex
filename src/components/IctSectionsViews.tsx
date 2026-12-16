@@ -78,10 +78,10 @@ export function IctStructureView({
           </div>
         </div>
         <div className="rounded-lg bg-[#09101D] border border-slate-800 p-3">
-          <div className="text-slate-400">Active Blocks ({selectedTf.toUpperCase()})</div>
+          <div className="text-slate-400">Active Blocks & CISD ({selectedTf.toUpperCase()})</div>
           <div className="mt-1 font-mono text-slate-200">
-            OB: {snap.orderBlocks.length} · Breaker: {snap.breakerBlocks.length} · Mitigation:{' '}
-            {snap.mitigationBlocks.length}
+            OB: {snap.orderBlocks.length} · Brk: {snap.breakerBlocks.length} · CISD:{' '}
+            {snap.cisds.length} · FVG+OB: {snap.fvgObConfluences.length}
           </div>
           <div className="text-[11px] text-slate-400 mt-1">
             Confirmed closed-candle patterns only
@@ -183,6 +183,80 @@ export function IctStructureView({
                     </p>
                   </div>
                 ))}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* CISD (Change in State of Delivery) & FVG+OB Confluences */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <section className="rounded-xl border border-slate-800 bg-[#0C1322] p-4 space-y-3">
+          <h2 className="text-sm font-semibold text-slate-100">
+            CISD — Change in State of Delivery ({selectedTf.toUpperCase()})
+          </h2>
+          {snap.cisds.length === 0 ? (
+            <p className="text-xs text-slate-500 py-3">
+              No confirmed CISD delivery shifts on {selectedTf.toUpperCase()}.
+            </p>
+          ) : (
+            <div className="space-y-2 text-xs">
+              {snap.cisds
+                .slice()
+                .reverse()
+                .slice(0, 5)
+                .map((c) => (
+                  <div
+                    key={c.id}
+                    className="rounded-lg bg-[#09101D] border border-slate-800 p-3 space-y-1"
+                  >
+                    <div className="flex items-center justify-between font-mono">
+                      <span
+                        className={`font-bold ${
+                          c.direction === 'BULLISH' ? 'text-emerald-400' : 'text-rose-400'
+                        }`}
+                      >
+                        {c.direction} CISD @ {formatPrice(c.deliveryOpenLevel)}
+                      </span>
+                      <span className="text-slate-400">{formatEpochTime(c.epoch)}</span>
+                    </div>
+                    <p className="text-slate-300">{c.explanation}</p>
+                    <p className="text-[11px] text-slate-500">{c.invalidationCondition}</p>
+                  </div>
+                ))}
+            </div>
+          )}
+        </section>
+
+        <section className="rounded-xl border border-slate-800 bg-[#0C1322] p-4 space-y-3">
+          <h2 className="text-sm font-semibold text-slate-100">
+            FVG + Order Block Confluences ({selectedTf.toUpperCase()})
+          </h2>
+          {snap.fvgObConfluences.length === 0 ? (
+            <p className="text-xs text-slate-500 py-3">
+              No active FVG + Order Block overlaps on {selectedTf.toUpperCase()}.
+            </p>
+          ) : (
+            <div className="space-y-2 text-xs">
+              {snap.fvgObConfluences.slice(0, 5).map((cf) => (
+                <div
+                  key={cf.id}
+                  className="rounded-lg bg-[#09101D] border border-slate-800 p-3 space-y-1"
+                >
+                  <div className="flex items-center justify-between font-mono">
+                    <span
+                      className={`font-bold ${
+                        cf.direction === 'BULLISH' ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
+                      {cf.direction} FVG+OB OVERLAP
+                    </span>
+                    <span className="text-sky-300">
+                      {formatPrice(cf.low)}–{formatPrice(cf.high)}
+                    </span>
+                  </div>
+                  <p className="text-slate-300">{cf.explanation}</p>
+                </div>
+              ))}
             </div>
           )}
         </section>
@@ -547,7 +621,7 @@ export function FibonacciOteView({
 }
 
 /* -------------------------------------------------------------------------- */
-/* 8. Trading Signals View (10-Point MTF OTE Decision + 7-Rule 1m Turbo Card) */
+/* 8. Trade Setup & Signals View (Exact Plan + Risk Gate + 100pt + Top-Down)  */
 /* -------------------------------------------------------------------------- */
 export function TradingSignalsView({
   ict,
@@ -566,89 +640,226 @@ export function TradingSignalsView({
   onOpenSettings: () => void;
   onOpenRisk: () => void;
 }) {
+  const plan = mtfSignal.tradePlan;
+  const risk = mtfSignal.riskValidation;
+  const breakdown = mtfSignal.scoreBreakdown;
+
   return (
     <div className="space-y-4">
       <div>
         <h1 className="text-lg sm:text-xl font-semibold text-slate-100">
-          Trading Signals & Rule Checklists
+          Trade Setup, Exact Parameters & Risk Validation
         </h1>
         <p className="text-xs text-slate-400">
-          Complete Multi-Timeframe ICT + OTE checklist alongside the 1m Turbo execution card and indicator verification.
+          Top-down institutional trade setup with independent hard Risk Gate, 100-point Confluence breakdown, and 1m Turbo execution card.
         </p>
       </div>
 
-      {/* 10-Point MTF + OTE Signal Checklist */}
+      {/* Primary Decision + Exact Trade Plan Card */}
       <section className="rounded-xl border border-slate-800 bg-[#0C1322] p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
           <div>
             <div className="text-xs text-slate-400">
-              Multi-Timeframe ICT + Fibonacci OTE Decision
+              Primary Trade Decision · {mtfSignal.setupLabel} · {mtfSignal.marketPhase}
             </div>
-            <div className="text-xl font-bold text-slate-100 flex items-center gap-3">
+            <div className="text-xl sm:text-2xl font-bold text-slate-100 flex flex-wrap items-center gap-3">
               <span
                 className={
-                  mtfSignal.decision === 'ENTER UP'
+                  mtfSignal.primaryDecision === 'ENTER' && mtfSignal.direction === 'UP'
                     ? 'text-emerald-400'
-                    : mtfSignal.decision === 'ENTER DOWN'
+                    : mtfSignal.primaryDecision === 'ENTER' && mtfSignal.direction === 'DOWN'
                       ? 'text-rose-400'
-                      : 'text-amber-400'
+                      : mtfSignal.primaryDecision === 'NO TRADE'
+                        ? 'text-slate-300'
+                        : 'text-amber-400'
                 }
               >
-                {mtfSignal.decision}
+                {mtfSignal.actionLabel}
               </span>
               <span className="font-mono text-sm text-sky-400">
-                Score {mtfSignal.confluenceScore}/100
+                Score {mtfSignal.confluenceScore}/100 ({mtfSignal.setupTier})
+              </span>
+              <span
+                className={`font-mono text-xs font-semibold ${
+                  risk.passed ? 'text-emerald-400' : 'text-rose-400'
+                }`}
+              >
+                Risk Gate: {risk.passed ? 'PASSED' : 'REJECTED'}
               </span>
             </div>
           </div>
 
           <div className="font-mono text-xs tabular-nums text-right text-slate-300">
-            <div>
-              Entry Zone:{' '}
-              {mtfSignal.entryZone
-                ? `${formatPrice(mtfSignal.entryZone.low)}–${formatPrice(mtfSignal.entryZone.high)}`
-                : '—'}
-            </div>
-            <div>
-              SL {formatPrice(mtfSignal.stopLoss)} · T1 {formatPrice(mtfSignal.target1)} · T2{' '}
-              {formatPrice(mtfSignal.target2)}
-            </div>
+            <div>{mtfSignal.timeframeAlignment}</div>
+            <div className="text-slate-400">{mtfSignal.ltfExecutionStatus}</div>
           </div>
         </div>
 
         <p className="text-xs sm:text-sm text-slate-200">{mtfSignal.setupExplanation}</p>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-          {mtfSignal.checklist.map((item) => (
-            <div
-              key={item.id}
-              className="rounded-lg bg-[#09101D] border border-slate-800 px-3 py-2 flex items-start justify-between gap-2 text-xs"
-            >
-              <div className="min-w-0">
-                <div className="font-medium text-slate-200">{item.label}</div>
-                <div className="text-[11px] text-slate-400 truncate">{item.detail}</div>
+        {/* Exact Trade Parameters Grid */}
+        {plan ? (
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs font-mono tabular-nums">
+            <div className="rounded-lg bg-[#09101D] border border-slate-800 p-3">
+              <div className="font-sans text-slate-400">Entry Zone Min–Max</div>
+              <div className="mt-1 font-bold text-sky-300">
+                {formatPrice(plan.entryZoneMin)}–{formatPrice(plan.entryZoneMax)}
               </div>
+              <div className="text-[11px] text-slate-400">{plan.entrySourceLabel}</div>
+            </div>
+            <div className="rounded-lg bg-[#09101D] border border-slate-800 p-3">
+              <div className="font-sans text-slate-400">Preferred Entry</div>
+              <div className="mt-1 font-bold text-slate-100">{formatPrice(plan.preferredEntry)}</div>
+              <div className="text-[11px] text-slate-400">Zone midpoint / OTE</div>
+            </div>
+            <div className="rounded-lg bg-[#09101D] border border-slate-800 p-3">
+              <div className="font-sans text-slate-400">Stop Loss & Invalidation</div>
+              <div className="mt-1 font-bold text-fuchsia-300">{formatPrice(plan.stopLoss)}</div>
+              <div className="text-[11px] text-slate-400">
+                Inv {formatPrice(plan.structuralInvalidationLevel)} ({plan.riskPoints.toFixed(2)} pts)
+              </div>
+            </div>
+            <div className="rounded-lg bg-[#09101D] border border-slate-800 p-3">
+              <div className="font-sans text-slate-400">Target 1 (T1)</div>
+              <div className="mt-1 font-bold text-emerald-400">{formatPrice(plan.target1)}</div>
+              <div className="text-[11px] text-slate-400">
+                +{plan.rewardPoints1.toFixed(2)} pts · 1:{plan.rrTarget1}
+              </div>
+            </div>
+            <div className="rounded-lg bg-[#09101D] border border-slate-800 p-3">
+              <div className="font-sans text-slate-400">Targets 2 & 3</div>
+              <div className="mt-1 font-bold text-emerald-300">
+                {formatPrice(plan.target2)} / {formatPrice(plan.target3)}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                {plan.rrTarget2 ? `1:${plan.rrTarget2}` : '—'}
+                {plan.rrTarget3 ? ` / 1:${plan.rrTarget3}` : ''}
+              </div>
+            </div>
+            <div className="rounded-lg bg-[#09101D] border border-slate-800 p-3">
+              <div className="font-sans text-slate-400">Zone Bound R:R</div>
+              <div className="mt-1 font-bold text-slate-100">
+                1:{plan.rrAtZoneMin} to 1:{plan.rrAtZoneMax}
+              </div>
+              <div className="text-[11px] text-slate-400">Min–Max zone ends</div>
+            </div>
+          </div>
+        ) : (
+          <div className="rounded-lg border border-dashed border-slate-800 bg-[#09101D] p-3 text-xs text-slate-400">
+            No complete trade plan constructed yet: {mtfSignal.decisionReason}
+          </div>
+        )}
+
+        {/* Independent Hard Risk Validation Gate + 100-Point Confluence Breakdown */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-2">
+          <div className="rounded-lg bg-[#09101D] border border-slate-800 p-3 space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-slate-100">
+                Hard Risk Validation Gate (Independent of Score)
+              </span>
               <span
-                className={`font-mono text-[11px] font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1 ${
-                  item.met
-                    ? 'text-emerald-400'
-                    : item.mandatory
-                      ? 'text-rose-400'
-                      : 'text-slate-400'
+                className={`font-mono font-bold ${
+                  risk.passed ? 'text-emerald-400' : 'text-rose-400'
                 }`}
               >
-                {item.met ? <Check className="w-3 h-3" /> : <X className="w-3 h-3" />}
-                {item.met ? 'PASS' : item.mandatory ? 'FAIL' : 'OPT'}
+                {risk.passed ? 'ALL CHECKS PASSED' : `${risk.rejectionReasons.length} FAILED`}
               </span>
             </div>
-          ))}
+            <div className="space-y-1.5 text-xs">
+              {risk.checks.map((chk) => (
+                <div key={chk.id} className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-slate-200 font-medium">{chk.label}</div>
+                    <div className="text-[11px] text-slate-400 truncate">{chk.detail}</div>
+                  </div>
+                  <span
+                    className={`font-mono text-[11px] font-bold shrink-0 inline-flex items-center gap-1 ${
+                      chk.passed ? 'text-emerald-400' : 'text-rose-400'
+                    }`}
+                  >
+                    {chk.passed ? <Check className="w-3 h-3" /> : <X className="w-3 h-3" />}
+                    {chk.passed ? 'PASS' : 'FAIL'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="rounded-lg bg-[#09101D] border border-slate-800 p-3 space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-slate-100">
+                100-Point Confluence Score Breakdown
+              </span>
+              <span className="font-mono font-bold text-sky-400">
+                {breakdown.total}/100 · {breakdown.tierLabel}
+              </span>
+            </div>
+            <div className="space-y-2 text-xs">
+              {breakdown.categories.map((cat) => (
+                <div key={cat.id} className="space-y-1">
+                  <div className="flex items-center justify-between font-mono">
+                    <span className="font-sans text-slate-200">{cat.label}</span>
+                    <span className="text-sky-300">
+                      {cat.points}/{cat.maxPoints}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full bg-sky-400"
+                      style={{ width: `${Math.min(100, (cat.points / Math.max(1, cat.maxPoints)) * 100)}%` }}
+                    />
+                  </div>
+                  <div className="text-[11px] text-slate-400 truncate">{cat.detail}</div>
+                </div>
+              ))}
+            </div>
+            <p className="text-[11px] text-slate-500 pt-1">
+              Note: Setup Quality Score measures technical alignment, not trade win probability.
+            </p>
+          </div>
+        </div>
+
+        {/* 12-Step Top-Down Narrative Sequence */}
+        <div className="space-y-2 pt-2 border-t border-slate-800/80">
+          <div className="text-xs font-semibold text-slate-200">
+            12-Step Top-Down Institutional Sequence (1W → 1M)
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+            {mtfSignal.topDownSequence.map((st) => (
+              <div
+                key={st.stepNumber}
+                className="rounded-lg bg-[#09101D] border border-slate-800 px-3 py-2 flex items-start justify-between gap-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="font-medium text-slate-200">
+                    <span className="font-mono text-sky-400 mr-1.5">
+                      {st.stepNumber}. {st.timeframe.toUpperCase()}
+                    </span>
+                    {st.label}
+                  </div>
+                  <div className="text-[11px] text-slate-400 truncate">{st.detail}</div>
+                </div>
+                <span
+                  className={`font-mono text-[11px] font-semibold shrink-0 ${
+                    st.met
+                      ? st.provisional
+                        ? 'text-amber-300'
+                        : 'text-emerald-400'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  {st.met ? (st.provisional ? 'PROV' : 'OK') : 'WAIT'}
+                </span>
+              </div>
+            ))}
+          </div>
         </div>
 
         <div className="text-[11px] text-slate-400 space-y-0.5 pt-2 border-t border-slate-800/80">
           <div>
-            <strong>Expiry:</strong> {mtfSignal.expirationCondition}
+            <strong>Expiry:</strong> {plan?.signalExpiry ?? mtfSignal.expirationCondition}
           </div>
-          {mtfSignal.invalidationConditions.map((cond, i) => (
+          {(plan?.invalidationConditions ?? mtfSignal.invalidationConditions).map((cond, i) => (
             <div key={i}>
               <strong>Invalidation {i + 1}:</strong> {cond}
             </div>

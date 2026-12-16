@@ -6,9 +6,9 @@ import type { PerformanceStats, RiskConfig, TradeJournalEntry, TurboConfig } fro
 const TURBO_CONFIG_KEY = 'v100_turbo_config_v1';
 const RISK_CONFIG_KEY = 'v100_risk_config_v1';
 const JOURNAL_KEY = 'v100_trade_journal_v1';
-const ICT_CONFIG_KEY = 'v100_ict_config_v1';
+const ICT_CONFIG_KEY = 'v100_ict_config_v2';
 const ICT_HISTORY_KEY = 'v100_ict_history_v1';
-const ALERT_CONFIG_KEY = 'v100_alert_config_v1';
+const ALERT_CONFIG_KEY = 'v100_alert_config_v2';
 const ALERT_HISTORY_KEY = 'v100_alert_history_v1';
 
 export const DEFAULT_TURBO_CONFIG: TurboConfig = {

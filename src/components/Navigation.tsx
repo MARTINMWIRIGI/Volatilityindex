@@ -30,11 +30,11 @@ export const HAMBURGER_NAV_ITEMS: {
   { id: 'liquidity', label: 'Liquidity Analysis', icon: Droplets },
   { id: 'fvg', label: 'Fair Value Gaps', icon: BarChart3 },
   { id: 'ote', label: 'Fibonacci OTE', icon: Percent },
-  { id: 'signals', label: 'Trading Signals', icon: Crosshair },
+  { id: 'signals', label: 'Trade Setup & Signals', icon: Crosshair },
   { id: 'alerts', label: 'Alerts & Notifications', icon: Bell },
   { id: 'journal', label: 'Trade Journal', icon: BookOpen },
   { id: 'risk', label: 'Risk Management', icon: ShieldCheck },
-  { id: 'analytics', label: 'Performance Analytics', icon: TrendingUp },
+  { id: 'analytics', label: 'Performance & Backtest', icon: TrendingUp },
   { id: 'pwa', label: 'PWA Installation', icon: Smartphone },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];

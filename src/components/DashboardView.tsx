@@ -4,6 +4,8 @@ import {
   ArrowUpRight,
   Clock,
   ShieldAlert,
+  ShieldCheck,
+  XCircle,
 } from 'lucide-react';
 import type {
   IctAnalysisSnapshot,
@@ -47,7 +49,15 @@ interface DashboardViewProps {
   turboConfig: TurboConfig;
   isCooldownActive: boolean;
   cooldownReason: string | null;
+  historicalWinRate: number | null;
+  historicalSampleCount: number;
   onNavigate: (tab: NavTab) => void;
+}
+
+function biasColor(bias: string): string {
+  if (bias === 'BULLISH') return 'text-emerald-400';
+  if (bias === 'BEARISH') return 'text-rose-400';
+  return 'text-amber-400';
 }
 
 export function DashboardView({
@@ -70,44 +80,52 @@ export function DashboardView({
   turboConfig,
   isCooldownActive,
   cooldownReason,
+  historicalWinRate,
+  historicalSampleCount,
   onNavigate,
 }: DashboardViewProps) {
   const livePrice = latestTick?.quote ?? null;
   const tickDelta =
     livePrice !== null && previousTickQuote !== null ? livePrice - previousTickQuote : 0;
 
-  // Primary decision combines MTF & 1m ICT safety: WAIT whenever feed is unhealthy/offline or setup incomplete
-  const effectiveDecision =
-    mtfSignal.decision !== 'WAIT / NO TRADE'
-      ? mtfSignal.decision
-      : ictSignal.decision;
+  const isEnterUp = mtfSignal.primaryDecision === 'ENTER' && mtfSignal.direction === 'UP';
+  const isEnterDown = mtfSignal.primaryDecision === 'ENTER' && mtfSignal.direction === 'DOWN';
+  const isNoTrade = mtfSignal.primaryDecision === 'NO TRADE';
 
-  const isUp = effectiveDecision === 'ENTER UP';
-  const isDown = effectiveDecision === 'ENTER DOWN';
-
-  const tone = isUp
+  const tone = isEnterUp
     ? {
         border: 'border-emerald-500/40',
         bg: 'bg-emerald-500/10',
         text: 'text-emerald-400',
         Icon: ArrowUpRight,
       }
-    : isDown
+    : isEnterDown
       ? {
           border: 'border-rose-500/40',
           bg: 'bg-rose-500/10',
           text: 'text-rose-400',
           Icon: ArrowDownRight,
         }
-      : {
-          border: 'border-amber-500/40',
-          bg: 'bg-amber-500/10',
-          text: 'text-amber-400',
-          Icon: Clock,
-        };
+      : isNoTrade
+        ? {
+            border: 'border-slate-700',
+            bg: 'bg-slate-800/40',
+            text: 'text-slate-300',
+            Icon: XCircle,
+          }
+        : {
+            border: 'border-amber-500/40',
+            bg: 'bg-amber-500/10',
+            text: 'text-amber-400',
+            Icon: Clock,
+          };
 
   const DecisionIcon = tone.Icon;
-  const fibOte = mtfSignal.activeFibOte ?? mtf.primaryFibOte;
+  const htfAnalysis = mtf.htfAnalysis;
+  const plan = mtfSignal.tradePlan;
+
+  const htfTimeframes: ('1w' | '1d' | '4h' | '1h')[] = ['1w', '1d', '4h', '1h'];
+  const ltfTimeframes: ('15m' | '5m' | '1m')[] = ['15m', '5m', '1m'];
 
   return (
     <div className="space-y-4">
@@ -125,7 +143,7 @@ export function DashboardView({
             </div>
             <p className="text-amber-200/80">
               {errorMessage ||
-                'Directional trade signals remain locked to WAIT until live 1s streaming resumes.'}
+                'Directional entries remain locked to NO TRADE / WAIT until live 1s streaming resumes.'}
             </p>
           </div>
         </div>
@@ -141,9 +159,9 @@ export function DashboardView({
         </div>
       )}
 
-      {/* Priority Hero Strip: Live Price + Recommendation + HTF Bias + Fib OTE */}
+      {/* Priority Hero Strip: Live Price + HTF Narrative + Primary Trade Decision */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Live Price & Market Session */}
+        {/* Left: Live Price, Session, Explicit HTF (1W/1D/4H/1H) & LTF (15M/5M/1M) Breakdown */}
         <section className="lg:col-span-5 rounded-xl border border-slate-800 bg-[#0C1322] p-4 flex flex-col justify-between gap-3">
           <div className="flex items-start justify-between gap-3">
             <div>
@@ -179,40 +197,82 @@ export function DashboardView({
               <div className="text-slate-200 font-semibold">
                 {!isOnline ? 'OFFLINE' : isStale ? 'STALE' : status}
               </div>
-              <div className="mt-0.5">Update: {formatEpochTime(latestTick?.epoch)}</div>
+              <div className="mt-0.5">{formatEpochTime(latestTick?.epoch)}</div>
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 pt-3 border-t border-slate-800/80 text-xs">
-            <div>
-              <div className="text-slate-400">HTF Directional Bias</div>
-              <div
-                className={`mt-0.5 font-mono font-bold ${
-                  mtf.htfBias === 'BULLISH'
-                    ? 'text-emerald-400'
-                    : mtf.htfBias === 'BEARISH'
-                      ? 'text-rose-400'
-                      : 'text-amber-400'
-                }`}
-              >
-                {mtf.htfBias}
-              </div>
-              <div className="text-[11px] text-slate-500 truncate">{mtf.alignmentSummary}</div>
+          {/* Explicit 1W / 1D / 4H / 1H Bias Strip */}
+          <div className="pt-2.5 border-t border-slate-800/80 space-y-2 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400 font-medium">Higher-Timeframe Bias</span>
+              <span className={`font-mono font-bold ${biasColor(mtf.htfBias)}`}>
+                {mtf.htfBias} · {htfAnalysis.marketPhase}
+              </span>
             </div>
+            <div className="grid grid-cols-4 gap-1.5 font-mono tabular-nums">
+              {htfTimeframes.map((tf) => {
+                const b = mtf.byTimeframe[tf].bias;
+                return (
+                  <button
+                    key={tf}
+                    type="button"
+                    onClick={() => {
+                      onChartIntervalChange(tf);
+                      onNavigate('mtf');
+                    }}
+                    className="rounded-lg bg-[#09101D] border border-slate-800 hover:border-slate-700 px-2 py-1.5 text-left transition-colors"
+                  >
+                    <div className="text-[10px] text-slate-500 uppercase">{tf}</div>
+                    <div className={`text-[11px] font-bold truncate ${biasColor(b)}`}>{b}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
-            <div>
-              <div className="text-slate-400">Market Window (24/7 Synthetic)</div>
-              <div className="mt-0.5 font-mono font-semibold text-slate-200 truncate">
+          {/* Explicit 15M / 5M / 1M Execution Strip */}
+          <div className="pt-2 border-t border-slate-800/80 space-y-2 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400 font-medium">LTF Execution Alignment</span>
+              <span className="font-mono text-[11px] text-slate-300 truncate max-w-[190px]">
                 {ict.referenceLevels.utcSessionLabel.replace(' Reference', '')}
-              </div>
-              <div className="text-[11px] font-mono text-slate-500">
-                PDH {formatPrice(mtf.referenceLevels.pdh)} · PDL {formatPrice(mtf.referenceLevels.pdl)}
-              </div>
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5 font-mono tabular-nums">
+              {ltfTimeframes.map((tf) => {
+                const row = mtf.matrix.find((r) => r.timeframe === tf);
+                const b = row?.bias ?? 'NEUTRAL';
+                const sup = row?.supportsPrimaryIdea ?? 'NEUTRAL';
+                return (
+                  <button
+                    key={tf}
+                    type="button"
+                    onClick={() => onChartIntervalChange(tf)}
+                    className="rounded-lg bg-[#09101D] border border-slate-800 hover:border-slate-700 px-2 py-1.5 text-left transition-colors"
+                  >
+                    <div className="flex items-center justify-between text-[10px] text-slate-500 uppercase">
+                      <span>{tf}</span>
+                      <span
+                        className={
+                          sup === 'SUPPORTS'
+                            ? 'text-emerald-400'
+                            : sup === 'CONFLICTS'
+                              ? 'text-rose-400'
+                              : 'text-slate-500'
+                        }
+                      >
+                        {sup === 'SUPPORTS' ? 'SYNC' : sup === 'CONFLICTS' ? 'CONF' : 'NEUT'}
+                      </span>
+                    </div>
+                    <div className={`text-[11px] font-bold truncate ${biasColor(b)}`}>{b}</div>
+                  </button>
+                );
+              })}
             </div>
           </div>
         </section>
 
-        {/* Clear Trade Recommendation + Fib OTE + Confluence */}
+        {/* Right: Primary Trade Decision (ENTER / WAIT / NO TRADE) + Trade Plan + Separate Metrics */}
         <section
           className={`lg:col-span-7 rounded-xl border ${tone.border} bg-[#0C1322] p-4 flex flex-col justify-between gap-3`}
         >
@@ -224,15 +284,24 @@ export function DashboardView({
                 <DecisionIcon className={`w-6 h-6 ${tone.text}`} />
               </div>
               <div>
-                <div className="text-xs text-slate-400">
-                  ICT Multi-Timeframe Recommendation
+                <div className="text-xs text-slate-400 flex flex-wrap items-center gap-2">
+                  <span>Top-Down Trade Decision</span>
+                  <span aria-hidden="true">·</span>
+                  <span
+                    className={`font-mono font-semibold inline-flex items-center gap-1 ${
+                      mtfSignal.riskValidation.passed ? 'text-emerald-400' : 'text-rose-400'
+                    }`}
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    Risk Gate: {mtfSignal.riskValidation.passed ? 'PASSED' : 'REJECTED'}
+                  </span>
                 </div>
                 <div className="flex flex-wrap items-baseline gap-3">
                   <span className={`text-2xl sm:text-3xl font-bold tracking-tight ${tone.text}`}>
-                    {effectiveDecision}
+                    {mtfSignal.actionLabel}
                   </span>
                   <span className="font-mono text-xs sm:text-sm font-semibold text-sky-400">
-                    Confluence: {mtfSignal.confluenceScore}/100
+                    Setup Quality: {mtfSignal.confluenceScore}/100 ({mtfSignal.setupTier})
                   </span>
                 </div>
               </div>
@@ -244,57 +313,131 @@ export function DashboardView({
                 onClick={() => onNavigate('signals')}
                 className="min-h-[40px] px-3 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap"
               >
-                Full Checklist
+                Trade Setup
               </button>
               <button
                 type="button"
                 onClick={() => onNavigate('mtf')}
                 className="min-h-[40px] px-3 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold transition-colors whitespace-nowrap"
               >
-                MTF Matrix
+                ICT Narrative
               </button>
             </div>
           </div>
 
-          <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
-            {mtfSignal.setupExplanation}
-          </p>
+          <div className="space-y-1">
+            <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+              {mtfSignal.setupExplanation}
+            </p>
+            <p className="text-[11px] text-slate-400">
+              <span className="font-semibold text-slate-300">Next Expected Setup:</span>{' '}
+              {mtfSignal.nextExpectedSetup}
+            </p>
+          </div>
 
-          {/* Compact ICT Setup & Fib OTE Strip */}
+          {/* Exact Trade Plan Strip (or Developing POI Preview) */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-slate-800/80 text-xs font-mono tabular-nums">
             <div className="rounded-lg bg-[#09101D] border border-slate-800 p-2.5">
-              <div className="font-sans text-slate-400">ICT Setup</div>
-              <div className="mt-0.5 font-semibold text-slate-100 truncate">
-                {mtfSignal.setupLabel}
-              </div>
-            </div>
-
-            <div className="rounded-lg bg-[#09101D] border border-slate-800 p-2.5">
-              <div className="font-sans text-slate-400">Fib OTE (62%–79%)</div>
+              <div className="font-sans text-slate-400">Entry Zone (Pref)</div>
               <div className="mt-0.5 font-semibold text-sky-300">
-                {fibOte
-                  ? `${formatPrice(fibOte.oteLow)}–${formatPrice(fibOte.oteHigh)}`
-                  : 'Waiting leg'}
+                {plan
+                  ? `${formatPrice(plan.entryZoneMin)}–${formatPrice(plan.entryZoneMax)}`
+                  : mtfSignal.entryZone
+                    ? `${formatPrice(mtfSignal.entryZone.low)}–${formatPrice(mtfSignal.entryZone.high)}`
+                    : 'Waiting LTF'}
               </div>
+              {plan && (
+                <div className="text-[11px] text-slate-400">Pref {formatPrice(plan.preferredEntry)}</div>
+              )}
             </div>
 
             <div className="rounded-lg bg-[#09101D] border border-slate-800 p-2.5">
-              <div className="font-sans text-slate-400">Stop / Invalid.</div>
+              <div className="font-sans text-slate-400">Stop Loss / Inv</div>
               <div className="mt-0.5 font-semibold text-fuchsia-300">
-                {formatPrice(mtfSignal.stopLoss)}
+                {formatPrice(plan?.stopLoss ?? mtfSignal.stopLoss)}
               </div>
+              {plan && (
+                <div className="text-[11px] text-slate-400">Risk {plan.riskPoints.toFixed(2)} pts</div>
+              )}
             </div>
 
             <div className="rounded-lg bg-[#09101D] border border-slate-800 p-2.5">
-              <div className="font-sans text-slate-400">Target 1 / R:R</div>
+              <div className="font-sans text-slate-400">Targets (T1 / T2)</div>
               <div className="mt-0.5 font-semibold text-emerald-400">
-                {formatPrice(mtfSignal.target1)}
-                {mtfSignal.riskRewardRatio ? ` (1:${mtfSignal.riskRewardRatio})` : ''}
+                {formatPrice(plan?.target1 ?? mtfSignal.target1)}
+                {(plan?.target2 ?? mtfSignal.target2) !== null
+                  ? ` / ${formatPrice(plan?.target2 ?? mtfSignal.target2)}`
+                  : ''}
+              </div>
+              {plan && (
+                <div className="text-[11px] text-slate-400">
+                  R:R 1:{plan.rrTarget1} (min 1:{plan.rrAtZoneMax})
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-lg bg-[#09101D] border border-slate-800 p-2.5">
+              <div className="font-sans text-slate-400">Historical Win Rate</div>
+              <div className="mt-0.5 font-semibold text-slate-100">
+                {historicalWinRate !== null ? `${historicalWinRate.toFixed(1)}%` : '—'}
+              </div>
+              <div className="font-sans text-[10px] text-slate-500 truncate">
+                {historicalSampleCount > 0
+                  ? `n=${historicalSampleCount} (Not confluence %)`
+                  : 'Needs closed history'}
               </div>
             </div>
           </div>
         </section>
       </div>
+
+      {/* HTF Market Narrative & Active Institutional Pools Summary */}
+      <section className="rounded-xl border border-slate-800 bg-[#0C1322] p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+        <div className="rounded-lg bg-[#09101D] border border-slate-800 p-2.5">
+          <div className="text-slate-400">Draw on Liquidity (DOL)</div>
+          <div className="mt-0.5 font-mono font-semibold text-slate-100 truncate">
+            {htfAnalysis.nearestDrawOnLiquidity.label}
+          </div>
+          <div className="text-[11px] text-slate-400 truncate">
+            {htfAnalysis.nearestDrawOnLiquidity.targetPrice !== null
+              ? `${formatPrice(htfAnalysis.nearestDrawOnLiquidity.targetPrice)} · ${htfAnalysis.nearestDrawOnLiquidity.direction}`
+              : 'Waiting structural pool'}
+          </div>
+        </div>
+
+        <div className="rounded-lg bg-[#09101D] border border-slate-800 p-2.5">
+          <div className="text-slate-400">Dealing Range & Zone</div>
+          <div className="mt-0.5 font-mono font-semibold text-slate-100">
+            {htfAnalysis.premiumDiscountZone}
+          </div>
+          <div className="text-[11px] font-mono text-slate-400 truncate">
+            {htfAnalysis.activeDealingRange
+              ? `EQ ${formatPrice(htfAnalysis.activeDealingRange.equilibrium)}`
+              : 'Range pending'}
+          </div>
+        </div>
+
+        <div className="rounded-lg bg-[#09101D] border border-slate-800 p-2.5">
+          <div className="text-slate-400">Active HTF POIs & Confluences</div>
+          <div className="mt-0.5 font-mono font-semibold text-sky-300">
+            FVG {htfAnalysis.importantFvgs.length} · OB {htfAnalysis.importantOrderBlocks.length} · FVG+OB{' '}
+            {htfAnalysis.fvgObConfluences.length}
+          </div>
+          <div className="text-[11px] text-slate-400 truncate">
+            {htfAnalysis.latestBosMss?.explanation ?? 'Monitoring structure'}
+          </div>
+        </div>
+
+        <div className="rounded-lg bg-[#09101D] border border-slate-800 p-2.5">
+          <div className="text-slate-400">Key Weekly / Daily Pools</div>
+          <div className="mt-0.5 font-mono font-semibold text-slate-200 truncate">
+            PDH {formatPrice(mtf.referenceLevels.pdh)} · PDL {formatPrice(mtf.referenceLevels.pdl)}
+          </div>
+          <div className="text-[11px] font-mono text-slate-400 truncate">
+            PWH {formatPrice(mtf.referenceLevels.pwh)} · PWL {formatPrice(mtf.referenceLevels.pwl)}
+          </div>
+        </div>
+      </section>
 
       {/* Live Candlestick Chart (Lazy Loaded) */}
       <LazyChart

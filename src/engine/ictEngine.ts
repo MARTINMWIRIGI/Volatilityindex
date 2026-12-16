@@ -39,12 +39,13 @@ export const DEFAULT_ICT_CONFIG: IctConfig = {
   requirePremiumDiscountFilter: false,
   useOteConfluence: true,
   requireOteZoneForMtf: false,
-  minRiskRewardRatio: 1.5,
+  minRiskRewardRatio: 2.0,
   equalLevelToleranceAtr: 0.25,
   sweepMinExceedAtr: 0.08,
   displacementAtrMultiplier: 1.35,
   minBarrierClearanceAtr: 1.25,
   maxSetupAgeBars: 10,
+  assumedSpreadPoints: 0.15,
 };
 
 function getClosedCandles(candles: OhlcCandle[], hasFormingTail: boolean): OhlcCandle[] {

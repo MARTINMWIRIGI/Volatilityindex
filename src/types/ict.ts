@@ -14,8 +14,22 @@ export type HtfAlignmentStatus =
   | 'CONFLICTING'
   | 'NEUTRAL';
 
-export type PatternConfirmationState = 'CONFIRMED' | 'DEVELOPING';
+export type PatternConfirmationState = 'CONFIRMED' | 'PROVISIONAL' | 'DEVELOPING';
 export type ZoneLifecycleState = 'ACTIVE' | 'PARTIALLY_MITIGATED' | 'MITIGATED' | 'INVALIDATED';
+
+export type PrimaryTradeDecision = 'ENTER' | 'WAIT' | 'NO TRADE';
+
+export type MarketPhase = 'EXPANSION' | 'RETRACEMENT' | 'CONSOLIDATION';
+
+export type TimeframeRole =
+  | 'Macro Directional Bias'
+  | 'Daily Structure & Dealing Range'
+  | 'Institutional Liquidity & Major POIs'
+  | 'Refined Bias & Entry Zones'
+  | 'Intermediate Trend Context'
+  | 'Setup Refinement'
+  | 'Liquidity Sweep & Displacement'
+  | 'Precise Entry Trigger';
 
 export interface IctConfig {
   confirmationMode: IctConfirmationMode;
@@ -34,6 +48,7 @@ export interface IctConfig {
   displacementAtrMultiplier: number;
   minBarrierClearanceAtr: number;
   maxSetupAgeBars: number;
+  assumedSpreadPoints?: number;
 }
 
 export interface IctSwing {
@@ -88,6 +103,20 @@ export interface IctStructureShift {
   explanation: string;
 }
 
+export interface IctCisd {
+  id: string;
+  timeframe: ChartInterval;
+  direction: 'BULLISH' | 'BEARISH';
+  deliveryOpenLevel: number;
+  epoch: number;
+  barIndex: number;
+  closePrice: number;
+  confirmed: PatternConfirmationState;
+  status: ZoneLifecycleState;
+  invalidationCondition: string;
+  explanation: string;
+}
+
 export interface IctDisplacement {
   id: string;
   direction: 'BULLISH' | 'BEARISH';
@@ -126,7 +155,7 @@ export interface IctInverseFvg {
   id: string;
   timeframe: ChartInterval;
   originalDirection: 'BULLISH' | 'BEARISH';
-  direction: 'BULLISH' | 'BEARISH'; // Resulting inverted polarity
+  direction: 'BULLISH' | 'BEARISH';
   low: number;
   high: number;
   midpoint: number;
@@ -151,6 +180,32 @@ export interface IctOrderBlock {
   confirmed: PatternConfirmationState;
   status: ZoneLifecycleState;
   invalidationCondition: string;
+  explanation: string;
+}
+
+export interface FvgObConfluence {
+  id: string;
+  timeframe: ChartInterval;
+  direction: 'BULLISH' | 'BEARISH';
+  low: number;
+  high: number;
+  midpoint: number;
+  fvgId: string;
+  blockId: string;
+  blockKind: IctOrderBlock['kind'];
+  createdEpoch: number;
+  confirmed: PatternConfirmationState;
+  status: ZoneLifecycleState;
+  explanation: string;
+}
+
+export interface DrawOnLiquidity {
+  direction: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  targetPrice: number | null;
+  label: string;
+  timeframe: ChartInterval;
+  distancePoints: number | null;
+  phase: MarketPhase;
   explanation: string;
 }
 
@@ -195,7 +250,7 @@ export interface IctChartMarker {
   shape: 'arrowUp' | 'arrowDown' | 'circle' | 'square';
   color: string;
   text: string;
-  category: 'SWING' | 'SWEEP' | 'MSS' | 'DISPLACEMENT' | 'FVG' | 'OB';
+  category: 'SWING' | 'SWEEP' | 'MSS' | 'CISD' | 'DISPLACEMENT' | 'FVG' | 'OB';
   explanation: string;
 }
 
@@ -328,19 +383,58 @@ export interface TimeframePatternSnapshot {
   sslLevels: number[];
   sweeps: IctLiquiditySweep[];
   structureShifts: IctStructureShift[];
+  cisds: IctCisd[];
   displacements: IctDisplacement[];
   fvgs: IctFairValueGap[];
   inverseFvgs: IctInverseFvg[];
   orderBlocks: IctOrderBlock[];
   breakerBlocks: IctOrderBlock[];
   mitigationBlocks: IctOrderBlock[];
+  fvgObConfluences: FvgObConfluence[];
   fibOte: FibonacciOteSetup | null;
   chartMarkers: IctChartMarker[];
+}
+
+export interface HtfTimeframeBreakdown {
+  timeframe: '1w' | '1d' | '4h' | '1h';
+  role: TimeframeRole;
+  bias: HtfBias;
+  closedCount: number;
+  structure: string;
+  latestBosMss: string;
+  dealingRange: IctDealingRange | null;
+  premiumDiscount: 'PREMIUM' | 'DISCOUNT' | 'EQUILIBRIUM' | 'UNAVAILABLE';
+  externalLiquidity: { bsl: number | null; ssl: number | null };
+  internalLiquidity: string[];
+  importantFvgsCount: number;
+  importantObsCount: number;
+  phase: MarketPhase;
+  narrativeNote: string;
+}
+
+export interface HtfBiasAnalysis {
+  dominantBias: HtfBias;
+  marketPhase: MarketPhase;
+  currentStructure: string;
+  latestBosMss: IctStructureShift | null;
+  latestCisd: IctCisd | null;
+  externalLiquidityTargets: { label: string; price: number; side: 'BSL' | 'SSL'; timeframe: ChartInterval }[];
+  internalLiquidityTargets: { label: string; price: number; side: 'BSL' | 'SSL'; timeframe: ChartInterval }[];
+  premiumDiscountZone: 'PREMIUM' | 'DISCOUNT' | 'EQUILIBRIUM' | 'UNAVAILABLE';
+  activeDealingRange: IctDealingRange | null;
+  importantFvgs: IctFairValueGap[];
+  importantOrderBlocks: IctOrderBlock[];
+  fvgObConfluences: FvgObConfluence[];
+  nearestDrawOnLiquidity: DrawOnLiquidity;
+  timeframeBreakdowns: HtfTimeframeBreakdown[];
+  narrativeExplanation: string;
+  summary: string;
 }
 
 export interface MtfTimeframeRow {
   timeframe: ChartInterval;
   label: string;
+  role: TimeframeRole;
   candleCount: number;
   closedCount: number;
   bias: HtfBias;
@@ -351,6 +445,8 @@ export interface MtfTimeframeRow {
   activeFvgCount: number;
   activeObCount: number;
   activeIfvgCount: number;
+  activeCisdCount: number;
+  confluenceCount: number;
   supportsPrimaryIdea: 'SUPPORTS' | 'NEUTRAL' | 'CONFLICTS';
   supportConflictNote: string;
 }
@@ -361,6 +457,7 @@ export interface MtfIctSnapshot {
   matrix: MtfTimeframeRow[];
   htfBias: HtfBias;
   htfBiasSummary: string;
+  htfAnalysis: HtfBiasAnalysis;
   ltfEntryBias: HtfBias;
   alignmentSummary: string;
   referenceLevels: IctReferenceLevels;
@@ -368,6 +465,8 @@ export interface MtfIctSnapshot {
   allActiveFvgs: IctFairValueGap[];
   allInverseFvgs: IctInverseFvg[];
   allOrderBlocks: IctOrderBlock[];
+  allConfluences: FvgObConfluence[];
+  allCisds: IctCisd[];
   allSweeps: IctLiquiditySweep[];
   allStructureShifts: IctStructureShift[];
 }
@@ -380,28 +479,108 @@ export interface MtfChecklistItem {
   detail: string;
 }
 
+export interface TopDownStepStatus {
+  stepNumber: number;
+  timeframe: ChartInterval;
+  label: string;
+  met: boolean;
+  provisional: boolean;
+  detail: string;
+}
+
+export interface ExactTradePlan {
+  direction: 'UP' | 'DOWN';
+  entryZoneMin: number;
+  entryZoneMax: number;
+  preferredEntry: number;
+  structuralInvalidationLevel: number;
+  stopLoss: number;
+  target1: number;
+  target2: number | null;
+  target3: number | null;
+  riskPoints: number;
+  rewardPoints1: number;
+  rewardPoints2: number | null;
+  rewardPoints3: number | null;
+  rrTarget1: number;
+  rrTarget2: number | null;
+  rrTarget3: number | null;
+  rrAtZoneMin: number;
+  rrAtZoneMax: number;
+  entrySourceLabel: string;
+  signalExpiry: string;
+  expiryEpoch: number;
+  invalidationConditions: string[];
+}
+
+export interface RiskCheckItem {
+  id: string;
+  label: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface RiskValidationResult {
+  passed: boolean;
+  checks: RiskCheckItem[];
+  rejectionReasons: string[];
+}
+
+export interface ConfluenceCategoryScore {
+  id: string;
+  label: string;
+  points: number;
+  maxPoints: number;
+  detail: string;
+}
+
+export interface ConfluenceScoreBreakdown {
+  total: number;
+  tierLabel: 'High Confluence' | 'Qualified Setup' | 'WAIT' | 'NO TRADE';
+  categories: ConfluenceCategoryScore[];
+}
+
 export interface MtfSignalEvaluation {
   id: string;
   decision: IctDecision;
+  primaryDecision: PrimaryTradeDecision;
+  actionLabel: 'ENTER UP' | 'ENTER DOWN' | 'WAIT' | 'NO TRADE';
   direction: 'UP' | 'DOWN' | 'NEUTRAL';
   htfBias: HtfBias;
+  marketPhase: MarketPhase;
+  isProvisional: boolean;
   setupLabel: string;
+  setupTier: ConfluenceScoreBreakdown['tierLabel'];
   entryZone: { low: number; high: number; midpoint: number; label: string } | null;
   stopLoss: number | null;
   target1: number | null;
   target2: number | null;
+  target3: number | null;
   riskRewardRatio: number | null;
+  tradePlan: ExactTradePlan | null;
+  riskValidation: RiskValidationResult;
   confluenceScore: number;
+  scoreBreakdown: ConfluenceScoreBreakdown;
   timeframeAlignment: string;
+  ltfExecutionStatus: string;
+  nextExpectedSetup: string;
+  decisionReason: string;
   setupExplanation: string;
   invalidationConditions: string[];
   expirationCondition: string;
   checklist: MtfChecklistItem[];
+  topDownSequence: TopDownStepStatus[];
   activeFibOte: FibonacciOteSetup | null;
   generatedAtMs: number;
 }
 
 export type AlertTriggerType =
+  | 'HTF_ANALYSIS_COMPLETED'
+  | 'APPROACHING_HTF_POI'
+  | 'LTF_SETUP_DEVELOPING'
+  | 'ENTRY_CONFIRMED'
+  | 'ENTRY_MISSED_EXPIRED'
+  | 'SETUP_INVALIDATED'
   | 'APPROACHING_LIQUIDITY'
   | 'LIQUIDITY_SWEEP'
   | 'MSS_CHOCH'
@@ -411,8 +590,15 @@ export type AlertTriggerType =
   | 'BULLISH_SETUP_READY'
   | 'BEARISH_SETUP_READY'
   | 'ENTRY_CONFIRMATION'
-  | 'SETUP_INVALIDATED'
   | 'TARGET_REACHED';
+
+export type CoordinatedAlertStage =
+  | 'HTF_ANALYSIS_COMPLETED'
+  | 'APPROACHING_HTF_POI'
+  | 'LTF_SETUP_DEVELOPING'
+  | 'ENTRY_CONFIRMED'
+  | 'ENTRY_MISSED_EXPIRED'
+  | 'SETUP_INVALIDATED';
 
 export interface AlertConfig {
   enabled: boolean;
@@ -429,6 +615,7 @@ export interface AlertEventRecord {
   id: string;
   dedupKey: string;
   triggerType: AlertTriggerType;
+  stage?: CoordinatedAlertStage;
   category?: 'LTF_ENTRY' | 'HTF_SETUP' | 'ICT_EVENT';
   title: string;
   message: string;
@@ -450,6 +637,7 @@ export interface IctRecordedSignal {
   recordedAtMs: number;
   candleEpoch: number;
   decision: IctDecision;
+  primaryDecision?: PrimaryTradeDecision;
   setupDirection: 'UP' | 'DOWN' | 'NEUTRAL';
   marketPrice: number;
   proposedEntryZone: { low: number; high: number; label: string } | null;
@@ -468,10 +656,15 @@ export interface IctRecordedSignal {
   paperNotes: string;
 }
 
+export type BacktestSetupStatus = 'WIN' | 'LOSS' | 'MISSED' | 'INVALIDATED' | 'REJECTED';
+
 export interface BacktestTradeRecord {
   id: string;
   entryCandleEpoch: number;
-  decision: 'ENTER UP' | 'ENTER DOWN';
+  split: 'IN_SAMPLE' | 'OUT_OF_SAMPLE';
+  decision: 'ENTER UP' | 'ENTER DOWN' | 'REJECTED' | 'MISSED' | 'INVALIDATED';
+  setupType: string;
+  timeframeCombo: string;
   entryPrice: number;
   invalidationLevel: number;
   liquidityTarget: number | null;
@@ -479,10 +672,35 @@ export interface BacktestTradeRecord {
   htfAlignment: HtfAlignmentStatus;
   volatilityRegime: IndicatorSnapshot['volatilityRegime'];
   confluenceScore: number;
-  outcome: 'WIN' | 'LOSS';
-  exitReason: 'TARGET_OR_EXPIRY_PROFIT' | 'BARRIER_TOUCHED' | 'INVALIDATED_OR_LOSS';
+  plannedRR: number | null;
+  outcome: BacktestSetupStatus;
+  exitReason:
+    | 'TARGET_OR_EXPIRY_PROFIT'
+    | 'BARRIER_TOUCHED'
+    | 'INVALIDATED_OR_LOSS'
+    | 'ENTRY_MISSED'
+    | 'RISK_REJECTED';
+  rejectionReason?: string;
   simulatedPnl: number;
+  rResult: number;
   barsHeld: number;
+}
+
+export interface BacktestMetricsSlice {
+  totalQualifying: number;
+  executedTrades: number;
+  wins: number;
+  losses: number;
+  missedCount: number;
+  invalidatedCount: number;
+  rejectedCount: number;
+  winRate: number;
+  avgRiskReward: number;
+  expectancyR: number;
+  maxDrawdownDollar: number;
+  profitFactor: number;
+  maxConsecutiveLosses: number;
+  netSimulatedPnl: number;
 }
 
 export interface BacktestSummary {
@@ -493,13 +711,27 @@ export interface BacktestSummary {
   waitCount: number;
   wins: number;
   losses: number;
+  missedCount: number;
+  invalidatedCount: number;
+  rejectedCount: number;
   winRate: number;
+  avgRiskReward: number;
+  expectancyR: number;
+  maxDrawdownDollar: number;
+  profitFactor: number;
+  maxConsecutiveLosses: number;
   netSimulatedPnl: number;
+  assumedSpreadPoints: number;
+  inSampleMetrics: BacktestMetricsSlice;
+  outOfSampleMetrics: BacktestMetricsSlice;
   byDirection: {
     UP: { count: number; wins: number; winRate: number; pnl: number };
     DOWN: { count: number; wins: number; winRate: number; pnl: number };
   };
   byAlignment: Record<HtfAlignmentStatus, { count: number; wins: number; winRate: number }>;
+  byTimeframeCombo: Record<string, { count: number; wins: number; winRate: number; pnl: number }>;
+  bySetupType: Record<string, { count: number; wins: number; winRate: number; pnl: number }>;
   byVolatility: Record<string, { count: number; wins: number; winRate: number }>;
+  rejectionBreakdown: Record<string, number>;
   trades: BacktestTradeRecord[];
 }

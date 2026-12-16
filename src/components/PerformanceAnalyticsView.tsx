@@ -3,7 +3,7 @@ import type {
   IctRecordedSignal,
   PaperTradeOutcome,
 } from '../types/ict';
-import type { OhlcCandle, PerformanceStats, RiskConfig, TurboConfig } from '../types/trading';
+import type { ChartInterval, OhlcCandle, PerformanceStats, RiskConfig, TurboConfig } from '../types/trading';
 import { formatCurrency } from '../utils/format';
 import { GrowthTrackerView } from './GrowthTrackerView';
 import { IctHistoryBacktestPanel } from './IctHistoryBacktestPanel';
@@ -22,6 +22,7 @@ interface PerformanceAnalyticsViewProps {
   candles1m: OhlcCandle[];
   candles5m: OhlcCandle[];
   candles15m: OhlcCandle[];
+  candlesByInterval?: Partial<Record<ChartInterval, OhlcCandle[]>>;
   ictConfig: IctConfig;
   turboConfig: TurboConfig;
   onLogTradeClick: () => void;
@@ -36,6 +37,7 @@ export function PerformanceAnalyticsView({
   candles1m,
   candles5m,
   candles15m,
+  candlesByInterval,
   ictConfig,
   turboConfig,
   onLogTradeClick,
@@ -137,7 +139,7 @@ export function PerformanceAnalyticsView({
         onLogTradeClick={onLogTradeClick}
       />
 
-      {/* Preserved Live Paper-Trading Log & Zero-Look-Ahead Backtester */}
+      {/* Preserved Live Paper-Trading Log & Zero-Look-Ahead OOS Backtester */}
       <IctHistoryBacktestPanel
         recordedSignals={recordedSignals}
         onUpdatePaperOutcome={onUpdatePaperOutcome}
@@ -145,6 +147,7 @@ export function PerformanceAnalyticsView({
         candles1m={candles1m}
         candles5m={candles5m}
         candles15m={candles15m}
+        candlesByInterval={candlesByInterval}
         ictConfig={ictConfig}
         turboConfig={turboConfig}
       />

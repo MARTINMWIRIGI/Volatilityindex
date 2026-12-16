@@ -368,7 +368,7 @@ export function CandlestickChart({
 
     for (const m of sourceMarkers) {
       if (m.category === 'SWING' && !showSwings) continue;
-      if (m.category === 'MSS' && !showShifts) continue;
+      if ((m.category === 'MSS' || m.category === 'CISD') && !showShifts) continue;
       if (m.category === 'SWEEP' && !showSweeps) continue;
       if (m.category === 'OB' && !showOrderBlocks) continue;
       if (m.category === 'FVG' && !showFvgs) continue;
@@ -578,9 +578,11 @@ export function CandlestickChart({
     }
 
     if (showTradeLines) {
+      const pref = mtfSignal?.tradePlan?.preferredEntry ?? mtfSignal?.entryZone?.midpoint;
       const sl = mtfSignal?.stopLoss ?? ictSignal?.invalidationLevel;
       const tp1 = mtfSignal?.target1 ?? ictSignal?.liquidityTarget;
       const tp2 = mtfSignal?.target2 ?? ictSignal?.nextOpposingLiquidity;
+      addLine(pref, '#38BDF8', 'PREF ENTRY', LineStyle.Solid);
       addLine(sl, '#E879F9', 'SL / INV', LineStyle.SparseDotted, 2);
       addLine(tp1, '#10B981', 'TARGET 1', LineStyle.Dashed);
       addLine(tp2, '#34D399', 'TARGET 2', LineStyle.Dotted);
@@ -604,7 +606,7 @@ export function CandlestickChart({
 
   const toggleItems: { label: string; active: boolean; onToggle: () => void; color: string }[] = [
     { label: 'Swings', active: showSwings, onToggle: () => toggleOverlay('swings'), color: 'emerald' },
-    { label: 'BOS/MSS', active: showShifts, onToggle: () => toggleOverlay('shifts'), color: 'sky' },
+    { label: 'BOS/MSS/CISD', active: showShifts, onToggle: () => toggleOverlay('shifts'), color: 'sky' },
     { label: 'BSL/SSL', active: showLiquidity, onToggle: () => toggleOverlay('liquidity'), color: 'rose' },
     { label: 'Sweeps', active: showSweeps, onToggle: () => toggleOverlay('sweeps'), color: 'amber' },
     { label: 'FVGs', active: showFvgs, onToggle: () => toggleOverlay('fvgs'), color: 'teal' },

@@ -1,8 +1,10 @@
 import { detectConfirmedFibonacciOte } from './fibonacciOte';
 import { calculateATR } from './indicators';
 import type {
+  FvgObConfluence,
   HtfBias,
   IctChartMarker,
+  IctCisd,
   IctConfig,
   IctDealingRange,
   IctDisplacement,
@@ -518,6 +520,181 @@ function detectBlocks(params: {
   return { orderBlocks, breakerBlocks, mitigationBlocks };
 }
 
+/**
+ * Detects ICT Change in State of Delivery (CISD) strictly on closed candles:
+ * - Bullish CISD: closes cleanly above the opening price of the most recent down-close delivery leg.
+ * - Bearish CISD: closes cleanly below the opening price of the most recent up-close delivery leg.
+ */
+function detectCisdEvents(
+  timeframe: ChartInterval,
+  closedCandles: OhlcCandle[],
+  atr: number,
+): IctCisd[] {
+  const cisds: IctCisd[] = [];
+  if (closedCandles.length < 10) return cisds;
+
+  const scanStart = Math.max(4, closedCandles.length - 36);
+  const seenKey = new Set<string>();
+
+  for (let i = scanStart; i < closedCandles.length; i++) {
+    const bar = closedCandles[i];
+    const prev = closedCandles[i - 1];
+
+    // Check Bullish CISD: walk back up to 5 bars for a down-close delivery series
+    if (bar.close > bar.open) {
+      let startOfDownSeries = -1;
+      for (let k = i - 1; k >= Math.max(0, i - 5); k--) {
+        if (closedCandles[k].close < closedCandles[k].open) {
+          startOfDownSeries = k;
+        } else if (startOfDownSeries !== -1) {
+          break;
+        } else {
+          break;
+        }
+      }
+      if (startOfDownSeries !== -1) {
+        const deliveryOpen = closedCandles[startOfDownSeries].open;
+        if (
+          bar.close > deliveryOpen &&
+          prev.close <= deliveryOpen &&
+          bar.close - bar.open >= Math.max(0.02, atr * 0.35)
+        ) {
+          const key = `bull-${startOfDownSeries}-${deliveryOpen.toFixed(2)}`;
+          if (!seenKey.has(key)) {
+            seenKey.add(key);
+            let status: ZoneLifecycleState = 'ACTIVE';
+            const seriesLow = Math.min(
+              ...closedCandles.slice(startOfDownSeries, i + 1).map((c) => c.low),
+            );
+            for (let m = i + 1; m < closedCandles.length; m++) {
+              if (closedCandles[m].close < seriesLow) {
+                status = 'INVALIDATED';
+                break;
+              }
+              if (closedCandles[m].low <= deliveryOpen) {
+                status = 'MITIGATED';
+              }
+            }
+            cisds.push({
+              id: `cisd-${timeframe}-bull-${bar.epoch}`,
+              timeframe,
+              direction: 'BULLISH',
+              deliveryOpenLevel: deliveryOpen,
+              epoch: bar.epoch,
+              barIndex: i,
+              closePrice: bar.close,
+              confirmed: 'CONFIRMED',
+              status,
+              invalidationCondition: `Invalidated if ${timeframe} closes below delivery origin low ${seriesLow.toFixed(2)}.`,
+              explanation: `${timeframe} Bullish CISD closed above down-close delivery open ${deliveryOpen.toFixed(2)} (close ${bar.close.toFixed(2)}).`,
+            });
+          }
+        }
+      }
+    }
+
+    // Check Bearish CISD: walk back up to 5 bars for an up-close delivery series
+    if (bar.close < bar.open) {
+      let startOfUpSeries = -1;
+      for (let k = i - 1; k >= Math.max(0, i - 5); k--) {
+        if (closedCandles[k].close > closedCandles[k].open) {
+          startOfUpSeries = k;
+        } else if (startOfUpSeries !== -1) {
+          break;
+        } else {
+          break;
+        }
+      }
+      if (startOfUpSeries !== -1) {
+        const deliveryOpen = closedCandles[startOfUpSeries].open;
+        if (
+          bar.close < deliveryOpen &&
+          prev.close >= deliveryOpen &&
+          bar.open - bar.close >= Math.max(0.02, atr * 0.35)
+        ) {
+          const key = `bear-${startOfUpSeries}-${deliveryOpen.toFixed(2)}`;
+          if (!seenKey.has(key)) {
+            seenKey.add(key);
+            let status: ZoneLifecycleState = 'ACTIVE';
+            const seriesHigh = Math.max(
+              ...closedCandles.slice(startOfUpSeries, i + 1).map((c) => c.high),
+            );
+            for (let m = i + 1; m < closedCandles.length; m++) {
+              if (closedCandles[m].close > seriesHigh) {
+                status = 'INVALIDATED';
+                break;
+              }
+              if (closedCandles[m].high >= deliveryOpen) {
+                status = 'MITIGATED';
+              }
+            }
+            cisds.push({
+              id: `cisd-${timeframe}-bear-${bar.epoch}`,
+              timeframe,
+              direction: 'BEARISH',
+              deliveryOpenLevel: deliveryOpen,
+              epoch: bar.epoch,
+              barIndex: i,
+              closePrice: bar.close,
+              confirmed: 'CONFIRMED',
+              status,
+              invalidationCondition: `Invalidated if ${timeframe} closes above delivery origin high ${seriesHigh.toFixed(2)}.`,
+              explanation: `${timeframe} Bearish CISD closed below up-close delivery open ${deliveryOpen.toFixed(2)} (close ${bar.close.toFixed(2)}).`,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  return cisds;
+}
+
+/**
+ * Detects overlapping FVG + Order Block / Breaker / Mitigation Block confluences.
+ */
+function detectFvgObConfluences(params: {
+  timeframe: ChartInterval;
+  fvgs: IctFairValueGap[];
+  blocks: IctOrderBlock[];
+  atr: number;
+}): FvgObConfluence[] {
+  const { timeframe, fvgs, blocks, atr } = params;
+  const confluences: FvgObConfluence[] = [];
+  const nearTolerance = Math.max(0.02, atr * 0.15);
+
+  for (const fvg of fvgs) {
+    if (fvg.status === 'FILLED') continue;
+    for (const blk of blocks) {
+      if (blk.status === 'INVALIDATED' || blk.direction !== fvg.direction) continue;
+      const overlapLow = Math.max(fvg.low, blk.low);
+      const overlapHigh = Math.min(fvg.high, blk.high);
+      const touches = overlapHigh >= overlapLow - nearTolerance;
+      if (!touches) continue;
+
+      const low = overlapHigh > overlapLow ? overlapLow : Math.min(fvg.low, blk.low);
+      const high = overlapHigh > overlapLow ? overlapHigh : Math.max(fvg.high, blk.high);
+      confluences.push({
+        id: `conf-${timeframe}-${fvg.id}-${blk.id}`,
+        timeframe,
+        direction: fvg.direction,
+        low,
+        high,
+        midpoint: (low + high) / 2,
+        fvgId: fvg.id,
+        blockId: blk.id,
+        blockKind: blk.kind,
+        createdEpoch: Math.max(fvg.createdEpoch, blk.createdEpoch),
+        confirmed: 'CONFIRMED',
+        status: blk.status,
+        explanation: `${timeframe} ${fvg.direction} FVG + ${blk.kind.replace('_', ' ')} confluence (${low.toFixed(2)}–${high.toFixed(2)}).`,
+      });
+    }
+  }
+
+  return confluences.sort((a, b) => b.createdEpoch - a.createdEpoch);
+}
+
 export function analyzeTimeframePatterns(params: {
   timeframe: ChartInterval;
   candles: OhlcCandle[];
@@ -543,12 +720,14 @@ export function analyzeTimeframePatterns(params: {
       sslLevels: [],
       sweeps: [],
       structureShifts: [],
+      cisds: [],
       displacements: [],
       fvgs: [],
       inverseFvgs: [],
       orderBlocks: [],
       breakerBlocks: [],
       mitigationBlocks: [],
+      fvgObConfluences: [],
       fibOte: null,
       chartMarkers: [],
     };
@@ -792,6 +971,13 @@ export function analyzeTimeframePatterns(params: {
     structureShifts,
     sweeps,
   });
+  const cisds = detectCisdEvents(timeframe, closed, atr);
+  const fvgObConfluences = detectFvgObConfluences({
+    timeframe,
+    fvgs,
+    blocks: [...orderBlocks, ...breakerBlocks, ...mitigationBlocks],
+    atr,
+  });
 
   // Dealing Range
   let dealingRange: IctDealingRange | null = null;
@@ -898,6 +1084,19 @@ export function analyzeTimeframePatterns(params: {
       explanation: ob.explanation,
     });
   }
+  for (const cisd of cisds.filter((c) => c.status !== 'INVALIDATED').slice(-3)) {
+    chartMarkers.push({
+      id: `mk-${cisd.id}`,
+      epoch: cisd.epoch,
+      price: cisd.closePrice,
+      position: cisd.direction === 'BULLISH' ? 'belowBar' : 'aboveBar',
+      shape: cisd.direction === 'BULLISH' ? 'arrowUp' : 'arrowDown',
+      color: cisd.direction === 'BULLISH' ? '#34D399' : '#FB7185',
+      text: 'CISD',
+      category: 'CISD',
+      explanation: cisd.explanation,
+    });
+  }
   chartMarkers.sort((a, b) => a.epoch - b.epoch);
 
   return {
@@ -914,12 +1113,14 @@ export function analyzeTimeframePatterns(params: {
     sslLevels,
     sweeps,
     structureShifts,
+    cisds,
     displacements,
     fvgs,
     inverseFvgs,
     orderBlocks,
     breakerBlocks,
     mitigationBlocks,
+    fvgObConfluences,
     fibOte,
     chartMarkers,
   };

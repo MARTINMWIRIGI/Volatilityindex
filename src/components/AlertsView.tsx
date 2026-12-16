@@ -19,17 +19,36 @@ interface AlertsViewProps {
 }
 
 const TRIGGER_LABELS: { key: AlertTriggerType; label: string; desc: string }[] = [
-  { key: 'APPROACHING_LIQUIDITY', label: 'Approaching Liquidity', desc: 'Near BSL, SSL, PDH, or PDL' },
-  { key: 'LIQUIDITY_SWEEP', label: 'Liquidity Sweep Confirmed', desc: 'Closed wick sweep & reclaim' },
-  { key: 'MSS_CHOCH', label: 'MSS / CHOCH Shift', desc: 'Confirmed closed-bar structural break' },
-  { key: 'DISPLACEMENT', label: 'Displacement Candle', desc: 'ATR-qualified expansion candle' },
-  { key: 'FVG_DETECTED', label: 'Fair Value Gap Detected', desc: 'New 3-candle imbalance created' },
-  { key: 'ENTERING_OTE', label: 'Price Entering OTE Zone', desc: 'Spot pulls into 62%–79% Fib zone' },
-  { key: 'BULLISH_SETUP_READY', label: 'Complete Bullish Setup', desc: 'Full ENTER UP alignment' },
-  { key: 'BEARISH_SETUP_READY', label: 'Complete Bearish Setup', desc: 'Full ENTER DOWN alignment' },
-  { key: 'ENTRY_CONFIRMATION', label: 'Entry Confirmation', desc: 'Transition from WAIT into active entry' },
-  { key: 'SETUP_INVALIDATED', label: 'Setup Invalidated', desc: 'Stop/invalidation level breached' },
-  { key: 'TARGET_REACHED', label: 'Target Reached', desc: 'Opposing liquidity Target 1 hit' },
+  {
+    key: 'HTF_ANALYSIS_COMPLETED',
+    label: 'Stage A · HTF Analysis Completed',
+    desc: '1W/1D/4H/1H bias & Draw on Liquidity narrative established',
+  },
+  {
+    key: 'APPROACHING_HTF_POI',
+    label: 'Stage B · Approaching HTF POI',
+    desc: 'Price enters HTF FVG, Order Block, Confluence, or Fib OTE',
+  },
+  {
+    key: 'LTF_SETUP_DEVELOPING',
+    label: 'Stage C · LTF Setup Developing',
+    desc: '15M/5M/1M liquidity sweep, MSS, or CISD aligned with HTF',
+  },
+  {
+    key: 'ENTRY_CONFIRMED',
+    label: 'Stage D · Entry Confirmed (Strict Gate)',
+    desc: 'Fires ONLY when Decision = ENTER and Risk Validation passes',
+  },
+  {
+    key: 'ENTRY_MISSED_EXPIRED',
+    label: 'Stage E · Entry Missed / Expired',
+    desc: 'Price hit TP1 without entry fill or setup window expired',
+  },
+  {
+    key: 'SETUP_INVALIDATED',
+    label: 'Stage F · Setup Invalidated',
+    desc: 'Structural stop-loss or invalidation level breached',
+  },
 ];
 
 export function AlertsView({
@@ -61,14 +80,19 @@ export function AlertsView({
   };
 
   const sampleTemplate = formatIctAlertMessage({
-    bias: 'BEARISH',
+    stageLabel: 'ENTRY CONFIRMED',
+    bias: 'BEARISH · RETRACEMENT',
     direction: 'ENTER DOWN',
-    confluenceScore: 86,
+    confluenceScore: 88,
+    htfBasisText: '1W/1D/4H/1H BEARISH · 1H FVG+OB',
+    ltfTriggerText: '1M/5M ENTER DOWN · Confirmed Entry + Fib OTE',
     entryZoneText: '1842.10–1845.60',
-    stopText: '1851.20',
-    targetText: '1828.40',
-    rrText: '1:2.1',
-    alignmentText: '6/8 timeframes support BEARISH',
+    preferredEntryText: '1843.85',
+    stopText: '1848.90 (Inv 1848.20)',
+    targetText: 'T1 1831.20 / T2 1824.50',
+    rrText: '1:2.5 pref (zone 1:2.1–1:3.0)',
+    alignmentText: '7/8 timeframes support BEARISH',
+    reasoningText: '1H FVG+OB swept 5M BSL with 1M CISD & displacement.',
   });
 
   const hasPushManager = typeof window !== 'undefined' && 'PushManager' in window;
@@ -251,9 +275,16 @@ export function AlertsView({
         </p>
       </section>
 
-      {/* 11 Alert Trigger Toggles */}
+      {/* Coordinated 6-Stage Alert Triggers (A–F) */}
       <section className="rounded-xl border border-slate-800 bg-[#0C1322] p-4 space-y-3">
-        <h2 className="text-sm font-semibold text-slate-100">Configurable Alert Triggers</h2>
+        <div>
+          <h2 className="text-sm font-semibold text-slate-100">
+            Coordinated Top-Down Signal Stages (A–F)
+          </h2>
+          <p className="text-xs text-slate-400">
+            Random per-timeframe spam is disabled. Alerts follow the single coordinated HTF → LTF → Risk Gate pipeline.
+          </p>
+        </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
           {TRIGGER_LABELS.map((item) => {
             const on = config.triggers[item.key];

@@ -56,8 +56,8 @@ export function SettingsView({
         </div>
       </div>
 
-      {/* MTF OTE & Risk:Reward Parameters */}
-      <section className="rounded-xl border border-slate-800 bg-[#0C1322] p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+      {/* MTF OTE, Risk:Reward & Spread Parameters */}
+      <section className="rounded-xl border border-slate-800 bg-[#0C1322] p-4 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
         <button
           type="button"
           onClick={() =>
@@ -89,19 +89,40 @@ export function SettingsView({
 
         <div className="rounded-lg border border-slate-800 bg-[#09101D] p-3">
           <label htmlFor="min-rr" className="text-slate-400 block mb-1">
-            Minimum Risk:Reward Ratio (Target 1 vs SL)
+            Hard Minimum Risk:Reward Ratio (Default 1:2.0)
           </label>
           <input
             id="min-rr"
             type="number"
             step="0.1"
             min="1.0"
-            max="5.0"
+            max="6.0"
             value={ictConfig.minRiskRewardRatio}
             onChange={(e) =>
               onIctConfigChange({
                 ...ictConfig,
-                minRiskRewardRatio: Math.max(1.0, parseFloat(e.target.value) || 1.5),
+                minRiskRewardRatio: Math.max(1.0, parseFloat(e.target.value) || 2.0),
+              })
+            }
+            className="w-full min-h-[40px] px-3 rounded-lg bg-[#060B14] border border-slate-800 text-sm font-mono text-slate-100"
+          />
+        </div>
+
+        <div className="rounded-lg border border-slate-800 bg-[#09101D] p-3">
+          <label htmlFor="assumed-spread" className="text-slate-400 block mb-1">
+            Backtest Spread / Execution Cost (Points)
+          </label>
+          <input
+            id="assumed-spread"
+            type="number"
+            step="0.05"
+            min="0"
+            max="2.0"
+            value={ictConfig.assumedSpreadPoints ?? 0.15}
+            onChange={(e) =>
+              onIctConfigChange({
+                ...ictConfig,
+                assumedSpreadPoints: Math.max(0, parseFloat(e.target.value) || 0.15),
               })
             }
             className="w-full min-h-[40px] px-3 rounded-lg bg-[#060B14] border border-slate-800 text-sm font-mono text-slate-100"
